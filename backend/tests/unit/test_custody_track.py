@@ -116,7 +116,10 @@ def test_get_custody_track_includes_per_stage_batch_dispatched_and_total() -> No
     ):
         res = get_custody_track(db, ctx)
 
-    by_key = {(sb.stage, sb.batch_number): (sb.dispatched_units, sb.total_units) for sb in res.stage_batches}
+    by_key = {
+        (sb.stage, sb.batch_number): (sb.dispatched_units, sb.total_units)
+        for sb in res.stage_batches
+    }
     assert by_key[("manufacturer", "BATCH-001")] == (30, 30)
     assert by_key[("manufacturer", "BATCH-002")] == (10, 10)
     assert by_key[("distributor", "BATCH-001")] == (20, 30)
@@ -147,7 +150,12 @@ def test_get_custody_track_defaults_to_latest_shipment_batch_and_supports_all_ba
         ) as mock_holder_agg,
         patch(
             "productensure.services.custody.CustodyRepository.get_holder_stage_batch_aggregates",
-            return_value={"held_rows": [], "incoming_rows": [], "outgoing_rows": [], "sale_rows": []},
+            return_value={
+                "held_rows": [],
+                "incoming_rows": [],
+                "outgoing_rows": [],
+                "sale_rows": [],
+            },
         ),
     ):
         default_res = get_custody_track(db, ctx)

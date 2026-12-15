@@ -37,6 +37,7 @@ from productensure.schemas.auth import (
     TokenSession,
     UserSummary,
 )
+from productensure.schemas.company_settings import SalesCapabilitiesSchema
 from productensure.services.auth import (
     REFRESH_COOKIE_NAME,
     LoginOutcome,
@@ -52,6 +53,7 @@ from productensure.services.auth import (
     set_refresh_cookie,
     verify_login_otp,
 )
+from productensure.services.company_settings import get_company_sales_capabilities
 from productensure.services.notifications import (
     EmailProvider,
     SMSProvider,
@@ -289,7 +291,7 @@ def get_me(
     actor: Annotated[AuthenticatedActor, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> MeResponse:
-    """Return authenticated user, memberships & optional active company summary (allowed if suspended, §1.9)."""
+    """Return authenticated user, memberships & active company summary (allowed if suspended)."""
     active_company: ActiveCompanySummary | None = None
     if (
         actor.company_id is not None
@@ -298,12 +300,16 @@ def get_me(
         and actor.company_status is not None
         and actor.company_role is not None
     ):
+        caps = get_company_sales_capabilities(
+            db, company_id=actor.company_id, company_type=actor.company_type
+        )
         active_company = ActiveCompanySummary(
             id=actor.company_id,
             name=actor.company_name,
             type=actor.company_type,
             status=actor.company_status,
             role=actor.company_role,
+            sales_capabilities=SalesCapabilitiesSchema.model_validate(caps.model_dump()),
         )
     memberships = load_user_memberships(db, actor.user_id)
     return MeResponse(

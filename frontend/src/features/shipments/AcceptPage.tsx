@@ -5,7 +5,11 @@ import { apiRequest } from "../../lib/api";
 import { ApiProblemError } from "../../lib/errors";
 import { TIER_LABELS, formatUtcTimestamp } from "../../lib/format";
 import { extractProblemFeedback, type FormFeedback } from "../../lib/formErrors";
-import type { AcceptShipmentResponse, ShipmentDetailRecord } from "../../lib/types";
+import type {
+  AcceptShipmentResponse,
+  PackageScanAcceptResponse,
+  ShipmentDetailRecord,
+} from "../../lib/types";
 import { useAuth } from "../auth/AuthContext";
 import { PortalLayout } from "../portal/PortalLayout";
 import { ScannerInput } from "../scanner/ScannerInput";
@@ -29,6 +33,9 @@ export function AcceptPage() {
   const [submitting, setSubmitting] = useState(false);
   const [missingCountPrompt, setMissingCountPrompt] = useState<number | null>(null);
   const [result, setResult] = useState<AcceptShipmentResponse | null>(null);
+  const [pkgCode, setPkgCode] = useState("");
+  const [pkgAccepting, setPkgAccepting] = useState(false);
+  const [pkgResult, setPkgResult] = useState<PackageScanAcceptResponse | null>(null);
   const [feedback, setFeedback] = useState<FormFeedback | null>(null);
   const [brandBlockedMsg, setBrandBlockedMsg] = useState<string | null>(null);
 
@@ -62,6 +69,27 @@ export function AcceptPage() {
     setMissingCountPrompt(null);
     if (shipmentId) {
       saveAcceptDraft(shipmentId, { codes: nextCodes, idempotencyKey: idemKey });
+    }
+  }
+
+  async function submitPackageScan() {
+    if (!pkgCode.trim()) return;
+    setPkgAccepting(true);
+    setFeedback(null);
+    setBrandBlockedMsg(null);
+    try {
+      const res = await apiRequest<PackageScanAcceptResponse>("/api/v1/packages/scan-accept", {
+        method: "POST",
+        body: { qr_code: pkgCode.trim() },
+        onCompanySuspended: notifyCompanySuspended,
+        onBrandLinkBlocked: (err) => setBrandBlockedMsg(err.message),
+      });
+      setPkgResult(res);
+      setPkgCode("");
+    } catch (err) {
+      setFeedback(extractProblemFeedback(err));
+    } finally {
+      setPkgAccepting(false);
     }
   }
 
@@ -154,7 +182,21 @@ export function AcceptPage() {
         </Card>
       )}
 
-      {shipment && shipment.status !== "DISPATCHED" && !result && (
+      {pkgResult && (
+        <Callout
+          title={`Accepted ${pkgResult.package_type.replace("_", " ")} (${pkgResult.package_code})`}
+          tone="ok"
+        >
+          <p>
+            Accepted <strong>{pkgResult.accepted_units}</strong> unit(s) across{" "}
+            <strong>{pkgResult.accepted_shipments.length}</strong> shipment(s).
+            {pkgResult.skipped_other_receiver_units > 0 &&
+              ` (${pkgResult.skipped_other_receiver_units} units for other receivers on this truck were left in transit.)`}
+          </p>
+        </Callout>
+      )}
+
+      {shipment && shipment.status !== "DISPATCHED" && !result && !pkgResult && (
         <Callout title="Shipment Already Finalized" tone="warn">
           <p>
             This shipment currently has status <strong>{shipment.status}</strong> and cannot be
@@ -202,8 +244,35 @@ export function AcceptPage() {
           </Link>
         </Card>
       ) : (
-        <Card>
-          <ScannerInput
+        <>
+          <Card className="mb-16">
+            <h3>Scan Container, Pallet, Master Carton, or Inner Box QR</h3>
+            <p className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
+              Scan a single packaging QR (`/p/...`) to accept all contained units assigned to your
+              company in one step.
+            </p>
+            <div className="filter-bar" style={{ marginBottom: 0 }}>
+              <div className="field" style={{ flex: 1, minWidth: 260 }}>
+                <label htmlFor="pkg-qr-scan">Package / Container QR</label>
+                <input
+                  id="pkg-qr-scan"
+                  value={pkgCode}
+                  onChange={(e) => setPkgCode(e.target.value)}
+                  placeholder="https://verify.productensure.com/p/1.token.sig"
+                />
+              </div>
+              <Button
+                variant="pri"
+                disabled={pkgAccepting || !pkgCode.trim()}
+                onClick={() => void submitPackageScan()}
+              >
+                {pkgAccepting ? "Accepting..." : "Accept Package"}
+              </Button>
+            </div>
+          </Card>
+
+          <Card>
+            <ScannerInput
             id="accept-qr-scan"
             label={`Scan Received Labels (${scannedCodes.length} buffered / ${
               shipment?.expected_qty ?? "?"
@@ -248,7 +317,8 @@ export function AcceptPage() {
               {submitting ? "Reconciling..." : "Submit Acceptance"}
             </Button>
           </div>
-        </Card>
+          </Card>
+        </>
       )}
     </PortalLayout>
   );

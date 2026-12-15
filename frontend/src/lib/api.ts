@@ -3,7 +3,7 @@ import { getAccessToken, refreshAccessToken } from "./auth";
 import { ApiProblemError, parseProblemResponse } from "./errors";
 
 export interface ApiRequestOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   idempotencyKey?: string;
   skipAuth?: boolean;

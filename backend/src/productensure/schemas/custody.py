@@ -50,6 +50,9 @@ class Stock360Response(BaseModel):
     revoked: int
     in_transit_legs: list[InTransitLeg] = Field(default_factory=list)
     stage_batches: list[StageBatchProgress] = Field(default_factory=list)
+    packaging_summary: dict[str, int] = Field(default_factory=dict)
+    enabled_tiers: list[CompanyType] | None = None
+    visible_stages: list[str] | None = None
 
 
 class CustodyBatchOption(BaseModel):
@@ -76,6 +79,9 @@ class CustodyTrackResponse(BaseModel):
     batches: list[CustodyBatchOption] = Field(default_factory=list)
     in_transit_legs: list[InTransitLeg] = Field(default_factory=list)
     stage_batches: list[StageBatchProgress] = Field(default_factory=list)
+    packaging_summary: dict[str, int] = Field(default_factory=dict)
+    enabled_tiers: list[CompanyType] | None = None
+    visible_stages: list[str] | None = None
 
 
 class ShipmentParty(BaseModel):

@@ -11,6 +11,7 @@ from productensure.models.enums import (
     PlatformRole,
 )
 from productensure.schemas.common import NormalizedEmail
+from productensure.schemas.company_settings import SalesCapabilitiesSchema
 
 
 class PasswordLoginRequest(BaseModel):
@@ -91,6 +92,7 @@ class ActiveCompanySummary(BaseModel):
     type: CompanyType
     status: CompanyStatus
     role: CompanyRole
+    sales_capabilities: SalesCapabilitiesSchema | None = None
 
 
 class MeResponse(BaseModel):

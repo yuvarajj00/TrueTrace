@@ -17,7 +17,21 @@ import { useAuth } from "../auth/AuthContext";
 import { PortalLayout } from "../portal/PortalLayout";
 
 export function SalesHistoryPage() {
-  const { notifyCompanySuspended } = useAuth();
+  const { me, notifyCompanySuspended } = useAuth();
+  const companyType = me?.active_company?.type;
+  const posRoute =
+    companyType === "MANUFACTURER"
+      ? "/manufacturer/pos"
+      : companyType === "RETAILER"
+        ? "/retailer/pos"
+        : "/custody/pos";
+  const inventoryRoute =
+    companyType === "MANUFACTURER"
+      ? "/manufacturer/stock-360"
+      : companyType === "RETAILER"
+        ? "/retailer/inventory"
+        : "/custody/inventory";
+  const inventoryLabel = companyType === "MANUFACTURER" ? "Stock 360°" : "Inventory (FEFO)";
 
   const [fromInput, setFromInput] = useState("");
   const [toInput, setToInput] = useState("");
@@ -148,11 +162,11 @@ export function SalesHistoryPage() {
           <p>Immutable point-of-sale checkout ledger ordered newest first (`sold_at DESC`).</p>
         </div>
         <div className="row-actions">
-          <Link to="/retailer/pos" className="btn btn-pri">
+          <Link to={posRoute} className="btn btn-pri">
             + POS Scan-to-Sell
           </Link>
-          <Link to="/retailer/inventory" className="btn btn-line">
-            Inventory (FEFO)
+          <Link to={inventoryRoute} className="btn btn-line">
+            {inventoryLabel}
           </Link>
         </div>
       </div>

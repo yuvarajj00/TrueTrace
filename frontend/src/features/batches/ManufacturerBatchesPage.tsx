@@ -94,11 +94,31 @@ export function ManufacturerBatchesPage() {
     }
   }, [selectedQrBatchId, batches.length]);
 
+  const todayStr = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 10);
+
   async function handleCreateBatch(ev: FormEvent) {
     ev.preventDefault();
-    setCreating(true);
     setFeedback(null);
     setSuccessMsg(null);
+
+    if (mfgDate > todayStr) {
+      setFeedback({
+        banner: "Manufacturing date cannot be in the future.",
+        fields: { mfg_date: "Manufacturing date must be on or before today." },
+      });
+      return;
+    }
+    if (expDate < mfgDate) {
+      setFeedback({
+        banner: "Expiry date must be on or after manufacturing date.",
+        fields: { exp_date: "Expiry date must be on or after mfg_date." },
+      });
+      return;
+    }
+
+    setCreating(true);
     try {
       const created = await apiRequest<BatchItem>("/api/v1/batches", {
         method: "POST",
@@ -297,10 +317,14 @@ export function ManufacturerBatchesPage() {
                 <input
                   id="bat-mfg"
                   type="date"
+                  max={todayStr}
                   value={mfgDate}
                   onChange={(e) => setMfgDate(e.target.value)}
                   required
                 />
+                {feedback?.fields.mfg_date && (
+                  <span className="field-error">{feedback.fields.mfg_date}</span>
+                )}
               </div>
               <div className={`field ${feedback?.fields.exp_date ? "has-error" : ""}`}>
                 <label htmlFor="bat-exp">
@@ -309,6 +333,7 @@ export function ManufacturerBatchesPage() {
                 <input
                   id="bat-exp"
                   type="date"
+                  min={mfgDate || undefined}
                   value={expDate}
                   onChange={(e) => setExpDate(e.target.value)}
                   required

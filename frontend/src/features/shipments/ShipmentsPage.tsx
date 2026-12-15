@@ -10,10 +10,11 @@ import {
   type BadgeTone,
   type TableColumn,
 } from "../../components/ui";
-import { apiRequest } from "../../lib/api";
+import { apiRequest, downloadFileWithAuth } from "../../lib/api";
 import { TIER_LABELS, formatUtcTimestamp } from "../../lib/format";
 import { extractProblemFeedback, type FormFeedback } from "../../lib/formErrors";
 import type {
+  PackageItem,
   PageResponse,
   ShipmentDetailRecord,
   ShipmentItemRow,
@@ -74,6 +75,7 @@ export function ShipmentsPage({
   const [feedback, setFeedback] = useState<FormFeedback | null>(null);
   const [brandBlockedMsg, setBrandBlockedMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [dispatchedContainer, setDispatchedContainer] = useState<PackageItem | null>(null);
 
   const loadShipments = useCallback(
     async (cursor?: string) => {
@@ -312,6 +314,23 @@ export function ShipmentsPage({
       {successMsg && (
         <Callout title="Shipment Updated" tone="ok">
           <p>{successMsg}</p>
+          {dispatchedContainer && (
+            <div className="row-actions" style={{ marginTop: 8 }}>
+              <Button
+                variant="line"
+                size="sm"
+                onClick={() =>
+                  void downloadFileWithAuth(
+                    `/api/v1/packages/${dispatchedContainer.id}/label.pdf`,
+                    `${dispatchedContainer.package_code}.pdf`,
+                    { onCompanySuspended: notifyCompanySuspended },
+                  )
+                }
+              >
+                Download Container Label ({dispatchedContainer.package_code}.pdf)
+              </Button>
+            </div>
+          )}
         </Callout>
       )}
 
@@ -321,8 +340,17 @@ export function ShipmentsPage({
           onCompanySuspended={notifyCompanySuspended}
           onClose={() => setShowDispatch(false)}
           onDispatched={async (created) => {
+            setDispatchedContainer(null);
             setSuccessMsg(
               `Dispatched shipment ${created.id} with ${created.expected_qty} unit(s) to ${created.receiver.name}.`,
+            );
+            setShowDispatch(false);
+            await loadShipments();
+          }}
+          onContainerDispatched={async (res) => {
+            setDispatchedContainer(res.container);
+            setSuccessMsg(
+              `Dispatched Container Truck ${res.container.package_code} with ${res.shipments.length} shipment(s) (${res.container.unit_count} total units).`,
             );
             setShowDispatch(false);
             await loadShipments();

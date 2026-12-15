@@ -31,9 +31,16 @@ export function PortalLayout({
       { to: "/manufacturer/products", label: "Products" },
       { to: "/manufacturer/batches", label: "Batches" },
       { to: "/manufacturer/units", label: "Units" },
+      { to: "/manufacturer/packages", label: "Cartons & Packages" },
       { to: "/manufacturer/shipments", label: "Shipments" },
       { to: "/manufacturer/partners", label: "Partners & Invites" },
     );
+    if (company.sales_capabilities?.sell_to_consumers) {
+      navItems.push(
+        { to: "/manufacturer/pos", label: "POS Scan-to-Sell" },
+        { to: "/manufacturer/sales", label: "Sales History" },
+      );
+    }
   } else if (company.type === "RETAILER") {
     navItems.push(
       { to: "/retailer", label: "Shop Overview" },
@@ -50,8 +57,15 @@ export function PortalLayout({
       { to: "/custody/shipments", label: "Shipments" },
       { to: "/custody/inventory", label: "Inventory (FEFO)" },
       { to: "/custody/units", label: "Held Units" },
+      { to: "/custody/packages", label: "Cartons & Packages" },
       { to: "/custody/partners", label: "Downstream Partners" },
     );
+    if (company.sales_capabilities?.sell_to_consumers) {
+      navItems.push(
+        { to: "/custody/pos", label: "POS Scan-to-Sell" },
+        { to: "/custody/sales", label: "Sales History" },
+      );
+    }
   }
 
   const navGroups: NavGroup[] = [

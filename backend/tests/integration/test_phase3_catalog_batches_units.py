@@ -417,11 +417,24 @@ def test_phase3_categories_products_batches_and_unit_inspection() -> None:
                 "product_id": pid,
                 "batch_number": "BAD-DATE",
                 "mfg_date": "2026-11-01",
-                "exp_date": "2026-11-01",
+                "exp_date": "2026-10-31",
                 "total_units": 100,
             },
         )
         assert bad_dates.status_code == 422
+
+        future_mfg = client.post(
+            "/api/v1/batches",
+            headers={**mgr_hdr, "Idempotency-Key": str(uuid.uuid4())},
+            json={
+                "product_id": pid,
+                "batch_number": "FUTURE-MFG",
+                "mfg_date": str(date.today() + timedelta(days=1)),
+                "exp_date": str(date.today() + timedelta(days=365)),
+                "total_units": 100,
+            },
+        )
+        assert future_mfg.status_code == 422
 
         b_res = client.post(
             "/api/v1/batches",

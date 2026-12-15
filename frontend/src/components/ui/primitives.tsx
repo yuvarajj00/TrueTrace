@@ -185,6 +185,7 @@ export function DataTable<T>({
   );
 }
 
+import type { CompanyType } from "../../lib/format";
 import type { InTransitLeg, StageBatchProgress } from "../../lib/types";
 
 export interface ChainStep {
@@ -193,12 +194,17 @@ export interface ChainStep {
   quantity: number;
 }
 
-const DEFAULT_CHAIN_LABELS: Array<{ key: string; label: string; code: string }> = [
-  { key: "manufacturer", label: "Manufacturer", code: "MFR" },
-  { key: "distributor", label: "Distributor", code: "DST" },
-  { key: "supplier", label: "Supplier", code: "SUP" },
-  { key: "dealer", label: "Dealer", code: "DLR" },
-  { key: "retailer", label: "Retailer", code: "RTL" },
+const DEFAULT_CHAIN_LABELS: Array<{
+  key: string;
+  label: string;
+  code: string;
+  tier?: CompanyType;
+}> = [
+  { key: "manufacturer", label: "Manufacturer", code: "MFR", tier: "MANUFACTURER" },
+  { key: "distributor", label: "Distributor", code: "DST", tier: "DISTRIBUTOR" },
+  { key: "supplier", label: "Supplier", code: "SUP", tier: "SUPPLIER" },
+  { key: "dealer", label: "Dealer", code: "DLR", tier: "DEALER" },
+  { key: "retailer", label: "Retailer", code: "RTL", tier: "RETAILER" },
   { key: "customer", label: "Customer (Sold)", code: "CUS" },
 ];
 
@@ -208,18 +214,37 @@ export function ChainStrip({
   inTransit = 0,
   inTransitLegs,
   stageBatches,
+  enabledTiers,
+  visibleStages,
   loading = false,
 }: {
   counts: Partial<Record<string, number>>;
   inTransit?: number;
   inTransitLegs?: InTransitLeg[];
   stageBatches?: StageBatchProgress[];
+  enabledTiers?: CompanyType[] | null;
+  visibleStages?: string[] | null;
   loading?: boolean;
 }) {
+  const visibleLabels = DEFAULT_CHAIN_LABELS.filter((step) => {
+    if (visibleStages && visibleStages.length > 0) {
+      return visibleStages.includes(step.key);
+    }
+    if (!step.tier || !enabledTiers || enabledTiers.length === 0) return true;
+    if (enabledTiers.includes(step.tier)) return true;
+    const hasStock = (counts[step.key] ?? 0) > 0;
+    const hasTransit =
+      inTransitLegs?.some(
+        (leg) =>
+          leg.quantity > 0 && (leg.from_tier === step.key || leg.to_tier === step.key),
+      ) ?? false;
+    return hasStock || hasTransit;
+  });
+
   let currentStageIndex = -1;
   const inTransitConnectors = new Set<number>();
   if (!loading) {
-    DEFAULT_CHAIN_LABELS.forEach((step, idx) => {
+    visibleLabels.forEach((step, idx) => {
       if ((counts[step.key] ?? 0) > 0) {
         currentStageIndex = Math.max(currentStageIndex, idx);
       }
@@ -228,8 +253,8 @@ export function ChainStrip({
     if (inTransitLegs !== undefined) {
       for (const leg of inTransitLegs) {
         if (leg.quantity <= 0) continue;
-        const fromIdx = DEFAULT_CHAIN_LABELS.findIndex((s) => s.key === leg.from_tier);
-        const toIdx = DEFAULT_CHAIN_LABELS.findIndex((s) => s.key === leg.to_tier);
+        const fromIdx = visibleLabels.findIndex((s) => s.key === leg.from_tier);
+        const toIdx = visibleLabels.findIndex((s) => s.key === leg.to_tier);
         if (fromIdx >= 0) {
           currentStageIndex = Math.max(currentStageIndex, fromIdx);
         }
@@ -246,12 +271,14 @@ export function ChainStrip({
 
   return (
     <div className="chain-strip" aria-label="Supply chain custody order">
-      {DEFAULT_CHAIN_LABELS.map((step, idx) => {
+      {visibleLabels.map((step, idx) => {
         const qty = counts[step.key] ?? 0;
         const isCurrent = idx === currentStageIndex;
         const isCompleted = idx < currentStageIndex;
         const isLineInTransit = inTransitConnectors.has(idx);
         const isLineCompleted = idx < currentStageIndex && !isLineInTransit;
+        const isDraining =
+          Boolean(step.tier && enabledTiers && enabledTiers.length > 0 && !enabledTiers.includes(step.tier));
         const batchesForStage = !loading && stageBatches
           ? stageBatches.filter((b) => b.stage === step.key)
           : [];
@@ -262,7 +289,14 @@ export function ChainStrip({
               aria-current={isCurrent ? "step" : undefined}
             >
               <div className="chain-circle">{step.code}</div>
-              <div className="lbl">{step.label}</div>
+              <div className="lbl">
+                {step.label}
+                {isDraining && (
+                  <span style={{ display: "block", fontSize: 10, color: "#c2410c" }}>
+                    (Draining)
+                  </span>
+                )}
+              </div>
               <div className="qty">{loading ? "…" : `${qty} units`}</div>
               {batchesForStage.length > 0 && (
                 <div className="chain-batches">
@@ -279,7 +313,7 @@ export function ChainStrip({
                 </div>
               )}
             </div>
-            {idx < DEFAULT_CHAIN_LABELS.length - 1 && (
+            {idx < visibleLabels.length - 1 && (
               <div
                 className={`chain-conn${isLineCompleted ? " completed" : ""}${isLineInTransit ? " in-transit" : ""}`}
               />

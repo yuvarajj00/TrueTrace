@@ -55,6 +55,7 @@ from productensure.services.public_security import (
 from productensure.services.qr_crypto import (
     VerifiedQrCode,
     extract_qr_compact_payload,
+    parse_and_verify_package_qr_code,
     parse_and_verify_qr_code,
 )
 from productensure.services.rules.fraud_rules import evaluate_fraud_rules_for_unit
@@ -472,6 +473,20 @@ def verify_in_app(
     over_limit = inapp_count > settings.verify_inapp_ip_per_min
 
     _, verified_qr = _resolve_public_qr_input(settings, qr_code)
+    if verified_qr is None and parse_and_verify_package_qr_code(settings, qr_code) is not None:
+        return PublicVerifyResponse(
+            scan_result=ScanResult.INVALID,
+            tone="warn",
+            message=(
+                "🟡 PACKAGING QR. This is a supply-chain packaging QR for authorized partners, "
+                "not an individual consumer unit."
+            ),
+            label=None,
+            expired=False,
+            expires_on=None,
+            product=None,
+            batch=None,
+        )
     row = (
         VerifyRepository.get_unit_details_by_token_hash(
             db,

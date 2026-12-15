@@ -54,6 +54,24 @@ LABEL_PRESETS: dict[str, dict[str, float | int]] = {
         "rows": 1,
         "margin_mm": 2.0,
     },
+    "THERMAL_100x75": {
+        "page_width_mm": 100.0,
+        "page_height_mm": 75.0,
+        "label_width_mm": 94.0,
+        "label_height_mm": 69.0,
+        "columns": 1,
+        "rows": 1,
+        "margin_mm": 3.0,
+    },
+    "A4_2x4": {
+        "page_width_mm": 210.0,
+        "page_height_mm": 297.0,
+        "label_width_mm": 92.0,
+        "label_height_mm": 66.0,
+        "columns": 2,
+        "rows": 4,
+        "margin_mm": 8.0,
+    },
 }
 
 
@@ -271,6 +289,58 @@ def render_qr_labels_pdf(
             cell_x_pt=x_pt,
             cell_y_pt=y_pt,
         )
+
+    c.save()
+    return buf.getvalue()
+
+
+def render_single_package_label_pdf(detail: Any, *, settings: Any) -> bytes:
+    """Render a 100x75mm thermal shipping label PDF for a Package container."""
+    buf = BytesIO()
+    pw_pt = 100.0 * mm
+    ph_pt = 75.0 * mm
+    c = Canvas(buf, pagesize=(pw_pt, ph_pt), pageCompression=1)
+    c.setTitle(f"TrueTrace Packaging Label — {detail.package_code}")
+    c.setAuthor("TrueTrace")
+
+    qr_payload = detail.qr_url or (
+        f"{settings.public_verify_base_url.rstrip('/')}/p/{detail.package_code}"
+    )
+    qr = segno.make(qr_payload, error="M")
+    qr_size_pt = 42.0 * mm
+    qr_x_pt = 5.0 * mm
+    qr_y_pt = (ph_pt - qr_size_pt) / 2.0
+
+    matrix = qr.matrix
+    dim = len(matrix)
+    module_pt = qr_size_pt / dim
+    c.setFillColorRGB(0, 0, 0)
+    for r_idx, row in enumerate(matrix):
+        for c_idx, cell in enumerate(row):
+            if cell:
+                mx = qr_x_pt + c_idx * module_pt
+                my = qr_y_pt + (dim - 1 - r_idx) * module_pt
+                c.rect(mx, my, module_pt, module_pt, stroke=0, fill=1)
+
+    text_x = qr_x_pt + qr_size_pt + 4.0 * mm
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(text_x, ph_pt - 14.0 * mm, str(detail.package_type).replace("_", " "))
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawString(text_x, ph_pt - 21.0 * mm, detail.package_code)
+
+    c.setFont("Helvetica", 8.5)
+    if getattr(detail, "product_name", None):
+        c.drawString(text_x, ph_pt - 30.0 * mm, f"Product: {detail.product_name[:22]}")
+        if getattr(detail, "batch_number", None):
+            c.drawString(text_x, ph_pt - 36.0 * mm, f"Batch: {detail.batch_number[:20]}")
+        if getattr(detail, "exp_date", None):
+            c.drawString(text_x, ph_pt - 42.0 * mm, f"Exp: {detail.exp_date}")
+    else:
+        c.drawString(text_x, ph_pt - 30.0 * mm, "MIXED MANIFEST")
+        c.drawString(text_x, ph_pt - 36.0 * mm, f"Child Packages: {detail.children_count}")
+
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(text_x, ph_pt - 52.0 * mm, f"Total Units: {detail.unit_count}")
 
     c.save()
     return buf.getvalue()

@@ -18,6 +18,8 @@ from productensure.models.enums import (
     InventoryEventType,
     InventoryStatus,
     MissingResolution,
+    PackageStatus,
+    PackageType,
     RejectionReason,
     ShipmentItemStatus,
     ShipmentStatus,
@@ -86,6 +88,9 @@ class Shipment(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(nullable=True)
     accepted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    container_package_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("packages.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         default=_utcnow, server_default=text("now()"), nullable=False
     )
@@ -200,3 +205,70 @@ class Sale(Base):
     sold_at: Mapped[datetime] = mapped_column(
         default=_utcnow, server_default=text("now()"), nullable=False
     )
+
+
+class Package(Base):
+    """Hierarchical packaging container (`packages`): BOX, CARTON, PALLET, CONTAINER."""
+
+    __tablename__ = "packages"
+    __table_args__ = (
+        CheckConstraint(
+            "(package_type IN ('INNER_BOX', 'MASTER_CARTON') "
+            "AND product_id IS NOT NULL AND batch_id IS NOT NULL) "
+            "OR (package_type = 'CONTAINER' AND product_id IS NULL AND batch_id IS NULL) "
+            "OR (package_type = 'PALLET')",
+            name="ck_packages_purity_fields",
+        ),
+        CheckConstraint("unit_count >= 0", name="ck_packages_unit_count_non_neg"),
+        Index("ix_packages_parent_package_id", "parent_package_id"),
+        Index("ix_packages_current_holder_id", "current_holder_id"),
+        Index("ix_packages_batch_id", "batch_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("companies.id"), nullable=False)
+    package_type: Mapped[PackageType] = mapped_column(
+        pg_enum(PackageType, "package_type"), nullable=False
+    )
+    parent_package_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("packages.id"), nullable=True
+    )
+    product_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("products.id"), nullable=True)
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("batches.id"), nullable=True)
+    public_token_hash: Mapped[str] = mapped_column(unique=True, nullable=False)
+    key_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    package_code: Mapped[str] = mapped_column(unique=True, nullable=False)
+    status: Mapped[PackageStatus] = mapped_column(
+        pg_enum(PackageStatus, "package_status"), nullable=False
+    )
+    current_holder_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("companies.id"), nullable=False
+    )
+    unit_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    unpacked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    unpacked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        default=_utcnow, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        default=_utcnow, server_default=text("now()"), onupdate=_utcnow, nullable=False
+    )
+
+
+class ShipmentPackage(Base):
+    """Per-package shipment membership (`shipment_packages`)."""
+
+    __tablename__ = "shipment_packages"
+
+    shipment_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("shipments.id"), primary_key=True
+    )
+    package_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("packages.id"), primary_key=True
+    )
+    accepted_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    accepted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), nullable=True)

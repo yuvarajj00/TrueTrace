@@ -16,6 +16,7 @@ import { TIER_LABELS, formatUtcTimestamp, type CompanyType } from "../../lib/for
 import { extractProblemFeedback, type FormFeedback } from "../../lib/formErrors";
 import type {
   AuthorizedBrandItem,
+  EnabledTiersResponse,
   PageResponse,
   PartnerInviteResponse,
   PartnerLinkItem,
@@ -61,7 +62,11 @@ export function PartnersPage() {
       company?.type === "SUPPLIER" ||
       company?.type === "DEALER");
 
-  const allowedChildTypes = company ? DOWNSTREAM_BY_TIER[company.type] : [];
+  const [enabledTiers, setEnabledTiers] = useState<CompanyType[] | null>(null);
+  const rawAllowedChildTypes = company ? DOWNSTREAM_BY_TIER[company.type] : [];
+  const allowedChildTypes = enabledTiers
+    ? rawAllowedChildTypes.filter((t) => enabledTiers.includes(t))
+    : rawAllowedChildTypes;
 
   const [links, setLinks] = useState<PartnerLinkItem[]>([]);
   const [authorizedBrands, setAuthorizedBrands] = useState<AuthorizedBrandItem[]>([]);
@@ -101,6 +106,28 @@ export function PartnersPage() {
       if (first) setPartnerType(first);
     }
   }, [allowedChildTypes, partnerType]);
+
+  useEffect(() => {
+    const targetBrand = isManufacturer ? company?.id : brandId;
+    if (!targetBrand) {
+      setEnabledTiers(null);
+      return;
+    }
+    let active = true;
+    apiRequest<EnabledTiersResponse>(
+      `/api/v1/settings/enabled-tiers?brand_company_id=${targetBrand}`,
+      { onCompanySuspended: notifyCompanySuspended },
+    )
+      .then((res) => {
+        if (active) setEnabledTiers(res.enabled_tiers);
+      })
+      .catch(() => {
+        if (active) setEnabledTiers(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [brandId, company?.id, isManufacturer, notifyCompanySuspended]);
 
   const loadPartners = useCallback(
     async (cursor?: string) => {

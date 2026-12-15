@@ -9,7 +9,7 @@ from productensure.core.config import Settings, get_settings
 from productensure.core.database import get_db
 from productensure.core.pagination import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from productensure.core.tenancy import TenantContext, require_tenant
-from productensure.models.enums import CompanyRole, CompanyType
+from productensure.models.enums import CompanyRole
 from productensure.schemas.common import PageResponse
 from productensure.schemas.sales import CreateSaleRequest, SaleResponse
 from productensure.services.idempotency import execute_idempotent
@@ -19,13 +19,12 @@ router = APIRouter(prefix="/sales", tags=["sales"])
 
 RetailerAny = Annotated[
     TenantContext,
-    Depends(require_tenant(allowed_types=(CompanyType.RETAILER,))),
+    Depends(require_tenant()),
 ]
 RetailerActor = Annotated[
     TenantContext,
     Depends(
         require_tenant(
-            allowed_types=(CompanyType.RETAILER,),
             allowed_roles=(CompanyRole.COMPANY_ADMIN, CompanyRole.MANAGER, CompanyRole.STAFF),
         )
     ),

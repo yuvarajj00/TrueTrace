@@ -55,12 +55,33 @@ export interface AccessTokenResponse {
   expires_in: number;
 }
 
+export interface SalesCapabilities {
+  sell_to_distributors: boolean;
+  sell_to_suppliers: boolean;
+  sell_to_dealers: boolean;
+  sell_to_retailers: boolean;
+  sell_to_consumers: boolean;
+}
+
+export interface TierToggleItem {
+  tier: CompanyType;
+  enabled: boolean;
+  locked: boolean;
+}
+
+export interface EnabledTiersResponse {
+  manufacturer_id: string;
+  enabled_tiers: CompanyType[];
+  tiers: TierToggleItem[];
+}
+
 export interface ActiveCompanySummary {
   id: string;
   name: string;
   type: CompanyType;
   status: CompanyStatus;
   role: CompanyRole;
+  sales_capabilities?: SalesCapabilities | null;
 }
 
 export interface MeResponse {
@@ -314,6 +335,62 @@ export interface StageBatchProgress {
   total_units: number;
 }
 
+export type PackageType = "INNER_BOX" | "MASTER_CARTON" | "PALLET" | "CONTAINER";
+export type PackageStatus =
+  | "PACKED"
+  | "IN_TRANSIT"
+  | "IN_CUSTODY"
+  | "AT_RETAILER"
+  | "UNPACKED"
+  | "REVOKED";
+
+export interface PackageItem {
+  id: string;
+  company_id: string;
+  package_type: PackageType;
+  parent_package_id: string | null;
+  product_id: string | null;
+  product_name?: string | null;
+  batch_id: string | null;
+  batch_number?: string | null;
+  exp_date?: string | null;
+  package_code: string;
+  status: PackageStatus;
+  current_holder_id: string;
+  unit_count: number;
+  children_count: number;
+  created_at: string;
+  unpacked_at?: string | null;
+  qr_url?: string | null;
+}
+
+export interface PackageDetailItem extends PackageItem {
+  children: PackageItem[];
+  unit_ids: string[];
+}
+
+export interface DispatchContainerResponse {
+  container: PackageItem;
+  shipments: ShipmentRecord[];
+}
+
+export interface PackageScanAcceptResponse {
+  package_id: string;
+  package_code: string;
+  package_type: PackageType;
+  accepted_units: number;
+  accepted_shipments: string[];
+  skipped_other_receiver_units: number;
+}
+
+export interface PackagingSummary {
+  inner_boxes: number;
+  master_cartons: number;
+  pallets: number;
+  containers: number;
+  loose_units: number;
+}
+
 export interface Stock360Response {
   brand_company_id: string;
   total_units: number;
@@ -328,6 +405,8 @@ export interface Stock360Response {
   revoked: number;
   in_transit_legs?: InTransitLeg[];
   stage_batches?: StageBatchProgress[];
+  packaging_summary?: PackagingSummary;
+  enabled_tiers?: CompanyType[] | null;
 }
 
 export interface CustodyBatchOption {
@@ -350,6 +429,8 @@ export interface CustodyTrackResponse {
   batches?: CustodyBatchOption[];
   in_transit_legs?: InTransitLeg[];
   stage_batches?: StageBatchProgress[];
+  enabled_tiers?: CompanyType[] | null;
+  visible_stages?: string[] | null;
 }
 
 export interface ShipmentParty {

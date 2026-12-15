@@ -24,8 +24,9 @@ from productensure.models.tenancy import Company
 from productensure.repositories.sales_repo import SalesRepository
 from productensure.schemas.custody import InventoryBatchInfo, InventoryBrandInfo
 from productensure.schemas.sales import SaleProductInfo, SaleResponse
+from productensure.services.company_settings import get_company_sales_capabilities
 from productensure.services.partners import assert_brand_link_is_active
-from productensure.services.qr_crypto import normalize_b2b_qr_input
+from productensure.services.qr_crypto import normalize_b2b_package_or_unit_qr_input
 
 
 def _serialize_sale(
@@ -97,10 +98,19 @@ def create_sale(
     qr_code: str,
 ) -> SaleResponse:
     """Atomically validate, row-lock, and record an irreversible retailer POS sale (§7.3)."""
-    if ctx.company_type != CompanyType.RETAILER:
+    caps = get_company_sales_capabilities(
+        db, company_id=ctx.company_id, company_type=ctx.company_type
+    )
+    if ctx.company_type != CompanyType.RETAILER and not caps.sell_to_consumers:
         raise AppError("COMPANY_TYPE_FORBIDDEN")
 
-    _, verified = normalize_b2b_qr_input(settings, qr_code)
+    _, qr_kind, verified = normalize_b2b_package_or_unit_qr_input(settings, qr_code)
+    if qr_kind == "PACKAGE":
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="Packaging QR cannot be sold at POS. Scan individual unit QR to complete sale.",
+            errors=[{"field": "qr_code", "message": "Packaging QR codes are not sellable at POS."}],
+        )
     if verified is None:
         raise AppError("INVALID_CODE")
 
@@ -117,20 +127,28 @@ def create_sale(
     if unit.current_holder_id != ctx.company_id:
         raise AppError("UNIT_NOT_IN_INVENTORY")
 
-    brand_link = SalesRepository.get_brand_link(
-        db,
-        ctx,
-        brand_company_id=unit.company_id,
-    )
-    assert_brand_link_is_active(brand_link)
+    if ctx.company_id != unit.company_id:
+        brand_link = SalesRepository.get_brand_link(
+            db,
+            ctx,
+            brand_company_id=unit.company_id,
+        )
+        assert_brand_link_is_active(brand_link)
 
     if unit.status == UnitStatus.SOLD:
         raise AppError("ALREADY_SOLD")
     if unit.status == UnitStatus.REVOKED or batch.revoked_at is not None:
         raise AppError("UNIT_REVOKED")
-    if unit.status != UnitStatus.AT_RETAILER:
+    if ctx.company_type == CompanyType.RETAILER:
+        expected_unit_status = UnitStatus.AT_RETAILER
+    elif ctx.company_type == CompanyType.MANUFACTURER:
+        expected_unit_status = UnitStatus.MANUFACTURED
+    else:
+        expected_unit_status = UnitStatus.IN_CUSTODY
+    if unit.status != expected_unit_status:
         raise AppError("UNIT_NOT_IN_INVENTORY")
 
+    prev_unit_status = unit.status
     now = datetime.now(UTC)
     sale = Sale(
         id=uuid.uuid4(),
@@ -148,7 +166,7 @@ def create_sale(
         UnitStatusEvent(
             id=uuid.uuid4(),
             qr_unit_id=unit.id,
-            previous_status=UnitStatus.AT_RETAILER,
+            previous_status=prev_unit_status,
             new_status=UnitStatus.SOLD,
             action=UnitAction.SELL,
             actor_type=ActorType.USER,
@@ -196,7 +214,10 @@ def list_sales(
     cursor: str | None,
 ) -> tuple[list[SaleResponse], str | None]:
     """List paginated POS sales recorded by the active retailer company (§7.4)."""
-    if ctx.company_type != CompanyType.RETAILER:
+    caps = get_company_sales_capabilities(
+        db, company_id=ctx.company_id, company_type=ctx.company_type
+    )
+    if ctx.company_type != CompanyType.RETAILER and not caps.sell_to_consumers:
         raise AppError("COMPANY_TYPE_FORBIDDEN")
 
     from_ts = _normalize_date_bound(dt_from, field="from", end_of_day=False)
