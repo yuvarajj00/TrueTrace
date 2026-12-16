@@ -404,11 +404,20 @@ def create_batch(
             "VALIDATION_FAILED",
             errors=[{"field": "batch_number", "message": "Batch number cannot be blank."}],
         )
-    if exp_date <= mfg_date:
+    today = datetime.now(UTC).date()
+    if mfg_date > today:
         raise AppError(
             "VALIDATION_FAILED",
-            detail="Expiry date must be strictly after manufacturing date.",
-            errors=[{"field": "exp_date", "message": "Expiry date must follow mfg_date."}],
+            detail="Manufacturing date cannot be in the future.",
+            errors=[
+                {"field": "mfg_date", "message": "Manufacturing date must be on or before today."}
+            ],
+        )
+    if exp_date < mfg_date:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="Expiry date must be on or after manufacturing date.",
+            errors=[{"field": "exp_date", "message": "Expiry date must be on or after mfg_date."}],
         )
     if (
         CatalogRepository.get_batch_by_number(

@@ -8,12 +8,13 @@ import {
   KPICard,
   type TableColumn,
 } from "../../components/ui";
-import { apiRequest } from "../../lib/api";
+import { apiRequest, downloadFileWithAuth } from "../../lib/api";
 import { TIER_LABELS, formatUtcTimestamp } from "../../lib/format";
 import { extractProblemFeedback, type FormFeedback } from "../../lib/formErrors";
 import type {
   InventoryItem,
   InventorySummaryItem,
+  PackageItem,
   PageResponse,
 } from "../../lib/types";
 import { useAuth } from "../auth/AuthContext";
@@ -31,6 +32,8 @@ export function InventoryPage() {
   const [summaryNextCursor, setSummaryNextCursor] = useState<string | null>(null);
   const [unitRows, setUnitRows] = useState<InventoryItem[]>([]);
   const [unitNextCursor, setUnitNextCursor] = useState<string | null>(null);
+  const [packageRows, setPackageRows] = useState<PackageItem[]>([]);
+  const [unpackingId, setUnpackingId] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<FormFeedback | null>(null);
@@ -50,7 +53,7 @@ export function InventoryPage() {
         unitParams.set("status", statusFilter);
       }
 
-      const [sumRes, unitRes] = await Promise.all([
+      const [sumRes, unitRes, pkgRes] = await Promise.all([
         apiRequest<PageResponse<InventorySummaryItem>>(
           `/api/v1/inventory/summary?${sumParams.toString()}`,
           {
@@ -62,12 +65,16 @@ export function InventoryPage() {
           onCompanySuspended: notifyCompanySuspended,
           onBrandLinkBlocked: (err) => setBrandBlockedMsg(err.message),
         }),
+        apiRequest<PackageItem[]>("/api/v1/packages?limit=50", {
+          onCompanySuspended: notifyCompanySuspended,
+        }).catch(() => [] as PackageItem[]),
       ]);
 
       setSummaryRows(sumRes.items);
       setSummaryNextCursor(sumRes.next_cursor);
       setUnitRows(unitRes.items);
       setUnitNextCursor(unitRes.next_cursor);
+      setPackageRows(pkgRes);
     } catch (err) {
       setFeedback(extractProblemFeedback(err));
     } finally {
@@ -93,6 +100,85 @@ export function InventoryPage() {
       setFeedback(extractProblemFeedback(err));
     }
   }
+
+  async function handleUnpack(pkg: PackageItem) {
+    setUnpackingId(pkg.id);
+    setFeedback(null);
+    try {
+      await apiRequest<PackageItem>(`/api/v1/packages/${pkg.id}/unpack`, {
+        method: "POST",
+        body: {},
+        onCompanySuspended: notifyCompanySuspended,
+      });
+      await loadAll();
+    } catch (err) {
+      setFeedback(extractProblemFeedback(err));
+    } finally {
+      setUnpackingId(null);
+    }
+  }
+
+  const packageColumns: TableColumn<PackageItem>[] = [
+    {
+      key: "code",
+      header: "Package Code",
+      render: (row) => <span className="mono">{row.package_code}</span>,
+    },
+    {
+      key: "type",
+      header: "Level",
+      render: (row) => <Badge tone="info">{row.package_type.replace("_", " ")}</Badge>,
+    },
+    {
+      key: "contents",
+      header: "Product / Batch",
+      render: (row) =>
+        row.product_name ? `${row.product_name} (${row.batch_number ?? "—"})` : "Mixed Manifest",
+    },
+    {
+      key: "units",
+      header: "Units",
+      render: (row) => <span className="mono">{row.unit_count}</span>,
+    },
+    {
+      key: "status",
+      header: "Status",
+      render: (row) => (
+        <Badge tone={row.status === "UNPACKED" ? "neutral" : "ok"}>{row.status}</Badge>
+      ),
+    },
+    {
+      key: "actions",
+      header: "Actions",
+      render: (row) => (
+        <div className="row-actions">
+          <Button
+            variant="line"
+            onClick={() =>
+              void downloadFileWithAuth(
+                `/api/v1/packages/${row.id}/label.pdf`,
+                `${row.package_code}.pdf`,
+                { onCompanySuspended: notifyCompanySuspended },
+              )
+            }
+          >
+            Label PDF
+          </Button>
+          {(row.status === "PACKED" ||
+            row.status === "IN_CUSTODY" ||
+            row.status === "AT_RETAILER") && (
+            <Button
+              variant="line"
+              disabled={unpackingId === row.id}
+              onClick={() => void handleUnpack(row)}
+            >
+              {unpackingId === row.id ? "Unpacking..." : "Unpack"}
+            </Button>
+          )}
+        </div>
+      ),
+    },
+  ];
 
   async function loadMoreUnits(cursor: string) {
     try {
@@ -289,6 +375,21 @@ export function InventoryPage() {
           nextCursor={summaryNextCursor}
           onLoadMore={(cursor) => void loadMoreSummary(cursor)}
           emptyText="No batch inventory currently held."
+        />
+      </Card>
+
+      <Card flush className="mb-20">
+        <div className="card-body">
+          <h3>Held Packages (Boxes, Cartons, Pallets &amp; Containers)</h3>
+          <p className="muted" style={{ fontSize: 12 }}>
+            Download thermal shipping labels or unpack a carton/container to split its contents.
+          </p>
+        </div>
+        <DataTable
+          columns={packageColumns}
+          rows={packageRows}
+          rowKey={(row) => row.id}
+          emptyText="No packages currently held."
         />
       </Card>
 

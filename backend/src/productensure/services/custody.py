@@ -2,8 +2,9 @@
 
 import uuid
 from datetime import UTC, date, datetime, time
-from typing import Literal
+from typing import Literal, cast
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from productensure.core.config import Settings
@@ -23,6 +24,8 @@ from productensure.models.enums import (
     InventoryEventType,
     InventoryStatus,
     MissingResolution,
+    PackageStatus,
+    PackageType,
     RejectionReason,
     Severity,
     ShipmentItemStatus,
@@ -33,8 +36,10 @@ from productensure.models.enums import (
 from productensure.models.supply_chain import (
     Inventory,
     InventoryEvent,
+    Package,
     Shipment,
     ShipmentItem,
+    ShipmentPackage,
     ShipmentScanRejection,
 )
 from productensure.models.tenancy import Company
@@ -63,6 +68,12 @@ from productensure.schemas.custody import (
     Stock360Response,
 )
 from productensure.services.audit import record_audit_log
+from productensure.services.company_settings import (
+    assert_can_sell_to_tier,
+    assert_tier_enabled_for_brand,
+    get_company_sales_capabilities,
+    get_manufacturer_enabled_tiers,
+)
 from productensure.services.partners import assert_brand_link_is_active
 from productensure.services.qr_crypto import VerifiedQrCode, normalize_b2b_qr_input
 
@@ -153,6 +164,7 @@ def get_stock_360(
 
     raw_legs = CustodyRepository.get_in_transit_legs(
         db,
+        ctx,
         brand_company_id=ctx.company_id,
         product_id=product_id,
         batch_id=batch_id,
@@ -163,7 +175,37 @@ def get_stock_360(
         product_id=product_id,
         batch_id=batch_id,
     )
+    pkg_rows = db.execute(
+        select(Package.package_type, func.count())
+        .where(
+            Package.company_id == ctx.company_id,
+            Package.status != PackageStatus.UNPACKED,
+            Package.status != PackageStatus.REVOKED,
+        )
+        .group_by(Package.package_type)
+    ).all()
+    pkg_counts = {pt.value: int(cnt) for pt, cnt in pkg_rows}
+    loose_units = int(
+        db.scalar(
+            select(func.count())
+            .select_from(QrUnit)
+            .where(
+                QrUnit.company_id == ctx.company_id,
+                QrUnit.package_id.is_(None),
+                QrUnit.status.notin_((UnitStatus.SOLD, UnitStatus.REVOKED)),
+            )
+        )
+        or 0
+    )
+    packaging_summary = {
+        "inner_boxes": pkg_counts.get(PackageType.INNER_BOX.value, 0),
+        "master_cartons": pkg_counts.get(PackageType.MASTER_CARTON.value, 0),
+        "pallets": pkg_counts.get(PackageType.PALLET.value, 0),
+        "containers": pkg_counts.get(PackageType.CONTAINER.value, 0),
+        "loose_units": loose_units,
+    }
     total = sum(counts.values())
+    enabled_resp = get_manufacturer_enabled_tiers(db, manufacturer_id=ctx.company_id)
     return Stock360Response(
         brand_company_id=ctx.company_id,
         total_units=total,
@@ -178,6 +220,8 @@ def get_stock_360(
         revoked=counts["revoked"],
         in_transit_legs=_to_in_transit_legs(raw_legs),
         stage_batches=_build_brand_stage_batches(brand_batch_agg),
+        packaging_summary=packaging_summary,
+        enabled_tiers=enabled_resp.enabled_tiers,
     )
 
 
@@ -389,6 +433,7 @@ def get_custody_track(
             batches=batches,
             in_transit_legs=s360.in_transit_legs,
             stage_batches=s360.stage_batches,
+            enabled_tiers=s360.enabled_tiers,
         )
 
     agg = CustodyRepository.get_holder_custody_track_aggregates(
@@ -403,9 +448,9 @@ def get_custody_track(
     }
     incoming_rows: list[tuple[CompanyType, int]] = agg["incoming_by_sender"]  # type: ignore[assignment]
     outgoing_rows: list[tuple[CompanyType, int]] = agg["outgoing_by_receiver"]  # type: ignore[assignment]
-    held_qty = int(agg["held_qty"])  # type: ignore[arg-type]
-    in_transit_qty = int(agg["in_transit_qty"])  # type: ignore[arg-type]
-    sold_qty = int(agg["sold_qty"])  # type: ignore[arg-type]
+    held_qty = int(cast(int, agg["held_qty"]))
+    in_transit_qty = int(cast(int, agg["in_transit_qty"]))
+    sold_qty = int(cast(int, agg["sold_qty"]))
 
     for sender_type, qty in incoming_rows:
         field = _TIER_FIELD_MAP.get(sender_type)
@@ -421,13 +466,77 @@ def get_custody_track(
     if own_field is not None:
         tier_counts[own_field] = held_qty
 
-    customer_qty = sold_qty if ctx.company_type == CompanyType.RETAILER else 0
+    caps = get_company_sales_capabilities(
+        db, company_id=ctx.company_id, company_type=ctx.company_type
+    )
+    customer_qty = (
+        sold_qty if (ctx.company_type == CompanyType.RETAILER or caps.sell_to_consumers) else 0
+    )
     outgoing_total = sum(qty for _, qty in outgoing_rows)
     total_units = held_qty + outgoing_total + customer_qty
     raw_legs: list[tuple[CompanyType, CompanyType, int]] = agg.get("in_transit_legs", [])  # type: ignore[assignment]
+    in_transit_legs_objs = _to_in_transit_legs(raw_legs)
     holder_batch_agg = CustodyRepository.get_holder_stage_batch_aggregates(
         db, ctx, batch_id=effective_batch_id
     )
+
+    visible_stages: list[str] | None = None
+    if ctx.company_type in (CompanyType.SUPPLIER, CompanyType.DEALER, CompanyType.RETAILER):
+        allowed_stages: set[str] = set()
+        if own_field is not None:
+            allowed_stages.add(own_field)
+
+        upstream_stages = {
+            _TIER_FIELD_MAP[sender_type]
+            for sender_type, qty in incoming_rows
+            if qty > 0 and sender_type in _TIER_FIELD_MAP
+        } | {
+            leg.from_tier
+            for leg in in_transit_legs_objs
+            if leg.quantity > 0 and leg.to_tier == own_field
+        }
+        if not upstream_stages:
+            fallback_prev = {
+                CompanyType.SUPPLIER: "distributor",
+                CompanyType.DEALER: "supplier",
+                CompanyType.RETAILER: "dealer",
+            }.get(ctx.company_type)
+            if fallback_prev:
+                upstream_stages.add(fallback_prev)
+        allowed_stages |= upstream_stages
+
+        downstream_stages = {
+            _TIER_FIELD_MAP[receiver_type]
+            for receiver_type, qty in outgoing_rows
+            if qty > 0 and receiver_type in _TIER_FIELD_MAP
+        } | {
+            leg.to_tier
+            for leg in in_transit_legs_objs
+            if leg.quantity > 0 and leg.from_tier == own_field
+        }
+        if ctx.company_type == CompanyType.SUPPLIER:
+            if caps.sell_to_dealers or not caps.sell_to_retailers:
+                downstream_stages.add("dealer")
+            if caps.sell_to_retailers and not caps.sell_to_dealers:
+                downstream_stages.add("retailer")
+        elif ctx.company_type == CompanyType.DEALER:
+            if caps.sell_to_retailers or not caps.sell_to_consumers:
+                downstream_stages.add("retailer")
+            if caps.sell_to_consumers or customer_qty > 0:
+                downstream_stages.add("customer")
+        elif ctx.company_type == CompanyType.RETAILER:
+            downstream_stages.add("customer")
+        allowed_stages |= downstream_stages
+
+        canonical_order = [
+            "manufacturer",
+            "distributor",
+            "supplier",
+            "dealer",
+            "retailer",
+            "customer",
+        ]
+        visible_stages = [s for s in canonical_order if s in allowed_stages]
 
     return CustodyTrackResponse(
         company_id=ctx.company_id,
@@ -442,8 +551,9 @@ def get_custody_track(
         total_units=total_units,
         selected_batch_id=effective_batch_id,
         batches=batches,
-        in_transit_legs=_to_in_transit_legs(raw_legs),
+        in_transit_legs=in_transit_legs_objs,
         stage_batches=_build_holder_stage_batches(ctx, holder_batch_agg),
+        visible_stages=visible_stages,
     )
 
 
@@ -547,6 +657,11 @@ def _check_sender_and_receiver_brand_links(
         db, ctx, brand_company_id=brand_company_id, partner_company_id=receiver_company_id
     )
     assert_brand_link_is_active(receiver_link)
+    receiver_company = CustodyRepository.get_company(db, ctx, company_id=receiver_company_id)
+    if receiver_company is not None:
+        assert_tier_enabled_for_brand(
+            db, brand_company_id=brand_company_id, target_tier=receiver_company.type
+        )
 
 
 def create_shipment(
@@ -623,6 +738,12 @@ def create_shipment(
         raise AppError("RECEIVER_NOT_ACTIVE")
     if COMPANY_TIER_RANK[ctx.company_type] >= COMPANY_TIER_RANK[receiver.type]:
         raise AppError("INVALID_TIER_DIRECTION")
+    assert_can_sell_to_tier(
+        db,
+        sender_company_id=ctx.company_id,
+        sender_type=ctx.company_type,
+        receiver_type=receiver.type,
+    )
 
     expected_status = (
         UnitStatus.MANUFACTURED
@@ -892,6 +1013,55 @@ def cancel_shipment(
 
     shipment.status = ShipmentStatus.CANCELLED
     shipment.cancelled_at = now
+
+    pkg_ids = list(
+        db.scalars(
+            select(ShipmentPackage.package_id).where(ShipmentPackage.shipment_id == shipment.id)
+        ).all()
+    )
+    if pkg_ids:
+        restored_pkg_status = (
+            PackageStatus.PACKED
+            if shipment.sender_company_id == shipment.brand_company_id
+            else PackageStatus.IN_CUSTODY
+        )
+        ship_pkgs = db.scalars(
+            select(Package).where(Package.id.in_(pkg_ids)).with_for_update()
+        ).all()
+        for spkg in ship_pkgs:
+            if (
+                spkg.status == PackageStatus.IN_TRANSIT
+                and spkg.current_holder_id == shipment.sender_company_id
+            ):
+                spkg.status = restored_pkg_status
+            if (
+                shipment.container_package_id is not None
+                and spkg.parent_package_id == shipment.container_package_id
+            ):
+                spkg.parent_package_id = None
+
+    if shipment.container_package_id is not None:
+        container_pkg = db.scalar(
+            select(Package).where(Package.id == shipment.container_package_id).with_for_update()
+        )
+        if container_pkg is not None:
+            remaining_active = int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(Shipment)
+                    .where(
+                        Shipment.container_package_id == container_pkg.id,
+                        Shipment.id != shipment.id,
+                        Shipment.status != ShipmentStatus.CANCELLED,
+                    )
+                )
+                or 0
+            )
+            if remaining_active == 0 and container_pkg.status == PackageStatus.IN_TRANSIT:
+                container_pkg.status = PackageStatus.UNPACKED
+                container_pkg.unpacked_at = now
+                container_pkg.unpacked_by = ctx.user_id
+
     db.flush()
 
     companies = CustodyRepository.get_companies_by_ids(

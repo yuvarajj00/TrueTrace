@@ -214,6 +214,7 @@ export function Stock360Page() {
           inTransit={stock?.in_transit ?? 0}
           inTransitLegs={stock?.in_transit_legs}
           stageBatches={stock?.stage_batches}
+          enabledTiers={stock?.enabled_tiers}
           counts={{
             manufacturer: stock?.manufactured ?? 0,
             distributor: stock?.at_distributor ?? 0,
@@ -228,15 +229,45 @@ export function Stock360Page() {
             segments={[
               { label: "Manufactured", value: stock?.manufactured ?? 0, color: "#0d4f44" },
               { label: "In Transit", value: stock?.in_transit ?? 0, color: "#c2410c" },
-              { label: "Distributor", value: stock?.at_distributor ?? 0, color: "#1d4ed8" },
-              { label: "Supplier", value: stock?.at_supplier ?? 0, color: "#0284c7" },
-              { label: "Dealer", value: stock?.at_dealer ?? 0, color: "#7c3aed" },
+              ...(!stock?.enabled_tiers ||
+              stock.enabled_tiers.includes("DISTRIBUTOR") ||
+              (stock?.at_distributor ?? 0) > 0
+                ? [{ label: "Distributor", value: stock?.at_distributor ?? 0, color: "#1d4ed8" }]
+                : []),
+              ...(!stock?.enabled_tiers ||
+              stock.enabled_tiers.includes("SUPPLIER") ||
+              (stock?.at_supplier ?? 0) > 0
+                ? [{ label: "Supplier", value: stock?.at_supplier ?? 0, color: "#0284c7" }]
+                : []),
+              ...(!stock?.enabled_tiers ||
+              stock.enabled_tiers.includes("DEALER") ||
+              (stock?.at_dealer ?? 0) > 0
+                ? [{ label: "Dealer", value: stock?.at_dealer ?? 0, color: "#7c3aed" }]
+                : []),
               { label: "Retailer", value: stock?.at_retailer ?? 0, color: "#15803d" },
               { label: "Sold", value: stock?.sold ?? 0, color: "#4b5768" },
               { label: "Missing", value: stock?.missing ?? 0, color: "#b91c1c" },
               { label: "Revoked", value: stock?.revoked ?? 0, color: "#991b1b" },
             ]}
           />
+        </div>
+      </Card>
+
+      <Card className="mb-16">
+        <h3>Hierarchical Packaging Breakdown</h3>
+        <div className="kpi-grid" style={{ marginTop: 12 }}>
+          <KPICard
+            label="Containers (Trips)"
+            value={stock?.packaging_summary?.containers ?? 0}
+          />
+          <KPICard label="Pallets" value={stock?.packaging_summary?.pallets ?? 0} />
+          <KPICard
+            label="Master Cartons"
+            value={stock?.packaging_summary?.master_cartons ?? 0}
+            accent="green"
+          />
+          <KPICard label="Inner Boxes" value={stock?.packaging_summary?.inner_boxes ?? 0} />
+          <KPICard label="Loose Units" value={stock?.packaging_summary?.loose_units ?? 0} />
         </div>
       </Card>
 

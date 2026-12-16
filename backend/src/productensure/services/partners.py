@@ -45,6 +45,7 @@ from productensure.services.auth import (
     issue_invite_link,
     resolve_login_session,
 )
+from productensure.services.company_settings import assert_tier_enabled_for_brand
 from productensure.services.notifications import EmailProvider, SMSProvider
 from productensure.services.otp import (
     OTP_EXPIRY_SECONDS,
@@ -375,6 +376,10 @@ def add_partner_for_brand(
         resolved_brand_id = brand_company_id
         initial_status = PartnerLinkStatus.PENDING_APPROVAL
 
+    assert_tier_enabled_for_brand(
+        db, brand_company_id=resolved_brand_id, target_tier=partner_type
+    )
+
     partner_company, _, dev_invite_url = _resolve_or_create_partner_entity(
         db,
         settings=settings,
@@ -638,6 +643,10 @@ def create_partner_invite(
         )
         assert_brand_link_is_active(inviter_link)
         resolved_brand_id = brand_company_id
+
+    assert_tier_enabled_for_brand(
+        db, brand_company_id=resolved_brand_id, target_tier=target_type
+    )
 
     raw_token = generate_opaque_token(24)
     invite = PartnerRepository.save_partner_invite(

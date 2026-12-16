@@ -23,6 +23,7 @@ import { PartnersPage } from "./features/partners/PartnersPage";
 import { ManufacturerProductsPage } from "./features/products/ManufacturerProductsPage";
 import { ManufacturerBatchesPage } from "./features/batches/ManufacturerBatchesPage";
 import { UnitsPage } from "./features/units/UnitsPage";
+import { PackagesPage } from "./features/packaging/PackagesPage";
 import { Stock360Page } from "./features/manufacturer/Stock360Page";
 import { ManufacturerAlertsPage } from "./features/manufacturer/ManufacturerAlertsPage";
 import { ShipmentsPage } from "./features/shipments/ShipmentsPage";
@@ -74,6 +75,29 @@ function RequireCompanyTypes({
     return <Navigate to={resolveHomeRoute(me)} replace />;
   }
   if (allowedRoles && !allowedRoles.includes(me.active_company.role)) {
+    return <Navigate to={resolveHomeRoute(me)} replace />;
+  }
+  return <>{children}</>;
+}
+
+function RequireConsumerPos({
+  allowedRoles,
+  children,
+}: {
+  allowedRoles?: CompanyRole[];
+  children: ReactNode;
+}) {
+  const { loading, me } = useAuth();
+  if (loading) return <LoadingGate />;
+  if (!me) return <Navigate to="/login" replace />;
+  const company = me.active_company;
+  const canSell =
+    company &&
+    (company.type === "RETAILER" || Boolean(company.sales_capabilities?.sell_to_consumers));
+  if (!canSell) {
+    return <Navigate to={resolveHomeRoute(me)} replace />;
+  }
+  if (allowedRoles && !allowedRoles.includes(company.role)) {
     return <Navigate to={resolveHomeRoute(me)} replace />;
   }
   return <>{children}</>;
@@ -201,6 +225,14 @@ export function AppRouter() {
         }
       />
       <Route
+        path="/manufacturer/packages"
+        element={
+          <RequireCompanyTypes allowedTypes={["MANUFACTURER"]}>
+            <PackagesPage />
+          </RequireCompanyTypes>
+        }
+      />
+      <Route
         path="/manufacturer/stock-360"
         element={
           <RequireCompanyTypes allowedTypes={["MANUFACTURER"]}>
@@ -230,6 +262,22 @@ export function AppRouter() {
           <RequireCompanyTypes allowedTypes={["MANUFACTURER"]}>
             <PartnersPage />
           </RequireCompanyTypes>
+        }
+      />
+      <Route
+        path="/manufacturer/pos"
+        element={
+          <RequireConsumerPos allowedRoles={["COMPANY_ADMIN", "MANAGER", "STAFF"]}>
+            <POSPage />
+          </RequireConsumerPos>
+        }
+      />
+      <Route
+        path="/manufacturer/sales"
+        element={
+          <RequireConsumerPos>
+            <SalesHistoryPage />
+          </RequireConsumerPos>
         }
       />
 
@@ -282,11 +330,35 @@ export function AppRouter() {
         }
       />
       <Route
+        path="/custody/packages"
+        element={
+          <RequireCompanyTypes allowedTypes={["DISTRIBUTOR", "SUPPLIER", "DEALER"]}>
+            <PackagesPage />
+          </RequireCompanyTypes>
+        }
+      />
+      <Route
         path="/custody/partners"
         element={
           <RequireCompanyTypes allowedTypes={["DISTRIBUTOR", "SUPPLIER", "DEALER"]}>
             <PartnersPage />
           </RequireCompanyTypes>
+        }
+      />
+      <Route
+        path="/custody/pos"
+        element={
+          <RequireConsumerPos allowedRoles={["COMPANY_ADMIN", "MANAGER", "STAFF"]}>
+            <POSPage />
+          </RequireConsumerPos>
+        }
+      />
+      <Route
+        path="/custody/sales"
+        element={
+          <RequireConsumerPos>
+            <SalesHistoryPage />
+          </RequireConsumerPos>
         }
       />
 

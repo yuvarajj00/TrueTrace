@@ -94,6 +94,7 @@ async def create_qr_job_route(
             label_format=body.label_format,
             label_config=body.label_config,
             show_product_name=body.show_product_name,
+            packaging_config=body.packaging_config,
         )
         created_job_id = created.job_id
         return 202, created.model_dump(mode="json")

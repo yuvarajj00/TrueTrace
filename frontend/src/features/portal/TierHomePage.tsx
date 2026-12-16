@@ -321,6 +321,8 @@ export function TierHomePage() {
           inTransit={custodyTrack?.in_transit ?? 0}
           inTransitLegs={custodyTrack?.in_transit_legs}
           stageBatches={custodyTrack?.stage_batches}
+          enabledTiers={custodyTrack?.enabled_tiers}
+          visibleStages={custodyTrack?.visible_stages}
           loading={trackLoading && !custodyTrack}
           counts={
             custodyTrack

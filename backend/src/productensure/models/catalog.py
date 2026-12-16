@@ -131,6 +131,9 @@ class QrUnit(Base):
     current_shipment_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("shipments.id"), nullable=True
     )
+    package_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("packages.id"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         default=_utcnow, server_default=text("now()"), nullable=False
     )
@@ -170,6 +173,7 @@ class QrGenerationJob(Base):
         Text, default="A4_4x10", server_default=text("'A4_4x10'"), nullable=False
     )
     label_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    packaging_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[JobStatus] = mapped_column(pg_enum(JobStatus, "job_status"), nullable=False)
     progress: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False

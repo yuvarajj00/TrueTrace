@@ -20,6 +20,7 @@
 | **Phase 7** | Customer Verify Origin (`/v/*` no-JS SSR, beacon, `/app/` PWA, GeoIP & OTP Fraud Reports) | **Done** | `ruff check`, `mypy --strict` (77 files), `25/25` backend `pytest` tests, `21/21` frontend `vitest` tests & Vite build, live Uvicorn HTTP wire probe green |
 | **Phase 8** | Fraud Rules Engine, Investigation Queue, Device Blocklist & Manufacturer Read Views | **Done** | `ruff check`, `mypy --strict` (84 files), `26/26` backend `pytest` tests, `25/25` frontend `vitest` tests & Vite build green |
 | **Phase 9** | Docker stack (Redis/Celery/MinIO/Nginx+mkcert), Playwright E2E, Print/Camera QA, Load/Pen-Test & Prod Cutover | Pending | — |
+| **Phase 10** | Hierarchical QR Packaging (`003`), Supply Chain Tier Topology & Sales Capabilities (`004`), and D2C POS for Upstream Tiers | **Done** | `ruff check`, `mypy --strict` (90 files), `24/24` backend unit `pytest` tests, `tsc --noEmit`, `34/34` frontend `vitest` tests & Vite build green |
 
 ---
 
@@ -267,3 +268,30 @@ Never introduce rejected patterns from [STATUS.md §5](STATUS.md#5-rejected--do-
 ### 9.3 Cloud Provisioning & DLT Cutover (`infra/main.tf`, `infra/variables.tf`)
 - Provision managed PostgreSQL 15+, Redis, Cloudflare R2 / AWS S3 private buckets (30d backup lifecycle), Cloudflare WAF rules, and Prometheus alerts (`invalid > 30/min/IP`, `replay > 50/min/IP`).
 - Mount licensed `GeoLite2-City.mmdb`, switch `SMS_PROVIDER=msg91` with approved India DLT Sender ID & templates, seed production `region_centroids` + `categories` + initial `SUPER_ADMIN`, test backup/restore, and sign off every `PRD §10` acceptance gate.
+
+---
+
+## Phase 10 — Hierarchical QR Packaging, Tier Topology & D2C POS Extensions *(Done)*
+
+### 10.1 Hierarchical QR Packaging & Container Dispatch (`003_hierarchical_packaging`)
+- **Migration & Schema ([003_hierarchical_packaging.py](file:///e:/workspace2/TrueTrace/backend/alembic/versions/003_hierarchical_packaging.py), [supply_chain.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/models/supply_chain.py)):**
+  - Added `package_type` (`INNER_BOX`, `MASTER_CARTON`, `PALLET`, `CONTAINER`) and `package_status` (`PACKED`, `IN_TRANSIT`, `IN_CUSTODY`, `AT_RETAILER`, `UNPACKED`, `REVOKED`) enums.
+  - Added `packages` (`parent_package_id`, `product_id`, `batch_id`, `public_token_hash`, `key_version`, `package_code` `BOX-*`/`CTN-*`/`PLT-*`/`TRK-*`, `status`, `current_holder_id`, `unit_count`, `unpacked_at`, `unpacked_by`), `shipment_packages`, `qr_units.package_id`, `qr_generation_jobs.packaging_config` (`JSONB`), and `shipments.container_package_id`.
+- **Package QR Crypto & Thermal Labels ([qr_crypto.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/qr_crypto.py), [pdf_labels.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/pdf_labels.py)):**
+  - Issued `/p/` package QR tokens (`generate_package_qr_token_and_url`, `parse_and_verify_package_qr_code`, `normalize_b2b_package_or_unit_qr_input`) and `100x75mm` thermal PDF shipping labels (`render_single_package_label_pdf`).
+- **Backend API & Service ([packages.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/api/v1/packages.py), [packaging.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/packaging.py), [custody.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/custody.py)):**
+  - `GET /api/v1/packages`, `GET /api/v1/packages/{package_id}`, `POST /api/v1/packages/pack`, `POST /api/v1/packages/{package_id}/unpack`, `POST /api/v1/packages/dispatch-container`, `POST /api/v1/packages/scan-accept`, and `GET /api/v1/packages/{package_id}/label.pdf`.
+  - Updated `cancel_shipment` to restore `Package.status` (`PACKED`/`IN_CUSTODY`), clear `parent_package_id` on cancelled container shipments, and mark empty cancelled `CONTAINER` packages as `UNPACKED`.
+- **Frontend:** Added [PackagesPage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/packaging/PackagesPage.tsx) (`/manufacturer/packages`, `/custody/packages`), container dispatch mode in [DispatchPanel.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/shipments/DispatchPanel.tsx), package QR scan-accept in [AcceptPage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/shipments/AcceptPage.tsx), and package inventory/unpack actions in [InventoryPage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/inventory/InventoryPage.tsx).
+
+### 10.2 Supply Chain Tier Topology & Company Sales Capabilities (`004_tier_topology_and_sales_caps`)
+- **Migration & Schema ([004_tier_topology_and_sales_caps.py](file:///e:/workspace2/TrueTrace/backend/alembic/versions/004_tier_topology_and_sales_caps.py), [tenancy.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/models/tenancy.py)):**
+  - Added `manufacturer_enabled_tiers` (toggle optional `DISTRIBUTOR`, `SUPPLIER`, `DEALER`; `MANUFACTURER` and `RETAILER` locked ON) and `company_sales_capabilities` (`sell_to_distributors`, `sell_to_suppliers`, `sell_to_dealers`, `sell_to_retailers`, `sell_to_consumers`).
+- **Backend API & Enforcement ([company_settings.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/api/v1/company_settings.py), [company_settings.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/company_settings.py)):**
+  - Added `GET/PUT /api/v1/settings/enabled-tiers` and `GET/PUT /api/v1/settings/sales-capabilities` with `db.commit()` persistence.
+  - Enforced `assert_tier_enabled_for_brand` and `assert_can_sell_to_tier` across partner onboarding/invites ([partners.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/partners.py)), unit dispatches ([custody.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/custody.py)), and container dispatches ([packaging.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/packaging.py)), plus dynamic `enabled_tiers` and `visible_stages` in `get_custody_track`.
+- **Frontend:** Added tier topology & sales channel toggles in [TeamSettingsPage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/team/TeamSettingsPage.tsx), tier filtering in [PartnersPage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/partners/PartnersPage.tsx), and dynamic custody track rendering in [TierHomePage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/portal/TierHomePage.tsx).
+
+### 10.3 Direct-to-Consumer (D2C) POS & Sales History for Upstream Tiers
+- **Backend ([sales.py](file:///e:/workspace2/TrueTrace/backend/src/productensure/services/sales.py)):** Extended `create_sale` and `list_sales` to support `MANUFACTURER` (`UnitStatus.MANUFACTURED`, no self `PartnerBrandLink` required) and intermediate tiers (`DISTRIBUTOR`, `SUPPLIER`, `DEALER` with `UnitStatus.IN_CUSTODY`) when `sell_to_consumers` is enabled.
+- **Frontend ([router.tsx](file:///e:/workspace2/TrueTrace/frontend/src/router.tsx), [PortalLayout.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/portal/PortalLayout.tsx), [POSPage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/retailer/POSPage.tsx), [SalesHistoryPage.tsx](file:///e:/workspace2/TrueTrace/frontend/src/features/retailer/SalesHistoryPage.tsx)):** Added `/manufacturer/pos`, `/manufacturer/sales`, `/custody/pos`, and `/custody/sales` (`RequireConsumerPos`), dynamic sidebar links, and tier-aware POS/Sales/Inventory navigation.

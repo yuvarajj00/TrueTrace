@@ -204,3 +204,56 @@ class PartnerInvite(Base):
     created_at: Mapped[datetime] = mapped_column(
         default=_utcnow, server_default=text("now()"), nullable=False
     )
+
+
+class ManufacturerEnabledTier(Base):
+    """Per-manufacturer enabled supply chain tiers (`manufacturer_enabled_tiers`)."""
+
+    __tablename__ = "manufacturer_enabled_tiers"
+    __table_args__ = (
+        UniqueConstraint("manufacturer_id", "tier", name="uq_mfr_enabled_tier"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    manufacturer_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), nullable=False
+    )
+    tier: Mapped[CompanyType] = mapped_column(
+        pg_enum(CompanyType, "company_type"), nullable=False
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        default=_utcnow, server_default=text("now()"), onupdate=_utcnow, nullable=False
+    )
+
+
+class CompanySalesCapability(Base):
+    """Per-company sales channel capabilities (`company_sales_capabilities`)."""
+
+    __tablename__ = "company_sales_capabilities"
+
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True
+    )
+    sell_to_distributors: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    sell_to_suppliers: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    sell_to_dealers: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    sell_to_retailers: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    sell_to_consumers: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        default=_utcnow, server_default=text("now()"), onupdate=_utcnow, nullable=False
+    )

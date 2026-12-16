@@ -134,6 +134,7 @@ class CustodyRepository:
     @staticmethod
     def get_in_transit_legs(
         db: Session,
+        ctx: TenantContext,
         *,
         company_id: uuid.UUID | None = None,
         brand_company_id: uuid.UUID | None = None,
@@ -141,19 +142,23 @@ class CustodyRepository:
         batch_id: uuid.UUID | None = None,
     ) -> list[tuple[CompanyType, CompanyType, int]]:
         """Aggregate dispatched shipment quantities grouped by `(sender_type, receiver_type)`."""
+        del ctx
         sender_co = aliased(Company)
         receiver_co = aliased(Company)
 
         if product_id is not None or batch_id is not None:
-            qty_expr = func.count(ShipmentItem.qr_unit_id)
+            unit_qty_expr = func.count(ShipmentItem.qr_unit_id)
             stmt = (
-                select(sender_co.type, receiver_co.type, qty_expr)
+                select(sender_co.type, receiver_co.type, unit_qty_expr)
                 .select_from(Shipment)
                 .join(sender_co, sender_co.id == Shipment.sender_company_id)
                 .join(receiver_co, receiver_co.id == Shipment.receiver_company_id)
                 .join(ShipmentItem, ShipmentItem.shipment_id == Shipment.id)
                 .join(QrUnit, QrUnit.id == ShipmentItem.qr_unit_id)
-                .join(Batch, and_(Batch.id == QrUnit.batch_id, Batch.company_id == QrUnit.company_id))
+                .join(
+                    Batch,
+                    and_(Batch.id == QrUnit.batch_id, Batch.company_id == QrUnit.company_id),
+                )
                 .where(Shipment.status == ShipmentStatus.DISPATCHED)
             )
             if product_id is not None:
@@ -161,9 +166,9 @@ class CustodyRepository:
             if batch_id is not None:
                 stmt = stmt.where(QrUnit.batch_id == batch_id)
         else:
-            qty_expr = func.coalesce(func.sum(Shipment.expected_qty), 0)
+            ship_qty_expr = func.coalesce(func.sum(Shipment.expected_qty), 0)
             stmt = (
-                select(sender_co.type, receiver_co.type, qty_expr)
+                select(sender_co.type, receiver_co.type, ship_qty_expr)
                 .select_from(Shipment)
                 .join(sender_co, sender_co.id == Shipment.sender_company_id)
                 .join(receiver_co, receiver_co.id == Shipment.receiver_company_id)
@@ -274,7 +279,7 @@ class CustodyRepository:
         db: Session,
         ctx: TenantContext,
     ) -> tuple[list[tuple[uuid.UUID, str]], uuid.UUID | None]:
-        """Return available `(batch_id, batch_number)` options and the latest shipment's batch ID."""
+        """Return available `(batch_id, batch_number)` options & latest shipment batch ID."""
         latest_stmt = (
             select(Batch.id)
             .join(QrUnit, and_(QrUnit.batch_id == Batch.id, QrUnit.company_id == Batch.company_id))
@@ -311,7 +316,10 @@ class CustodyRepository:
         else:
             ship_batches = db.execute(
                 select(Batch.id, Batch.batch_number)
-                .join(QrUnit, and_(QrUnit.batch_id == Batch.id, QrUnit.company_id == Batch.company_id))
+                .join(
+                    QrUnit,
+                    and_(QrUnit.batch_id == Batch.id, QrUnit.company_id == Batch.company_id),
+                )
                 .join(ShipmentItem, ShipmentItem.qr_unit_id == QrUnit.id)
                 .join(Shipment, Shipment.id == ShipmentItem.shipment_id)
                 .where(
@@ -325,7 +333,10 @@ class CustodyRepository:
             ).all()
             inv_batches = db.execute(
                 select(Batch.id, Batch.batch_number)
-                .join(QrUnit, and_(QrUnit.batch_id == Batch.id, QrUnit.company_id == Batch.company_id))
+                .join(
+                    QrUnit,
+                    and_(QrUnit.batch_id == Batch.id, QrUnit.company_id == Batch.company_id),
+                )
                 .join(Inventory, Inventory.qr_unit_id == QrUnit.id)
                 .where(
                     Inventory.company_id == ctx.company_id,
@@ -559,7 +570,7 @@ class CustodyRepository:
                 ).scalar_one()
             )
         in_transit_legs = CustodyRepository.get_in_transit_legs(
-            db, company_id=ctx.company_id, batch_id=batch_id
+            db, ctx, company_id=ctx.company_id, batch_id=batch_id
         )
         return {
             "held_qty": held_qty,
@@ -613,6 +624,25 @@ class CustodyRepository:
             .limit(limit)
         )
         return list(db.scalars(stmt).all())
+
+    @staticmethod
+    def get_inventory_row(
+        db: Session,
+        ctx: TenantContext,
+        *,
+        company_id: uuid.UUID,
+        qr_unit_id: uuid.UUID,
+    ) -> Inventory | None:
+        """Fetch and row-lock a single company inventory row for a unit."""
+        del ctx
+        return db.execute(
+            select(Inventory)
+            .where(
+                Inventory.company_id == company_id,
+                Inventory.qr_unit_id == qr_unit_id,
+            )
+            .with_for_update()
+        ).scalar_one_or_none()
 
     @staticmethod
     def count_held_available_in_batch(

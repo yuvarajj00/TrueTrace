@@ -15,7 +15,15 @@ from productensure.core.pagination import decode_cursor, encode_cursor
 from productensure.core.tenancy import TenantContext
 from productensure.models.audit import UnitStatusEvent
 from productensure.models.catalog import Batch, Product, QrGenerationJob, QrUnit
-from productensure.models.enums import ActorType, JobStatus, UnitAction, UnitStatus
+from productensure.models.enums import (
+    ActorType,
+    JobStatus,
+    PackageStatus,
+    PackageType,
+    UnitAction,
+    UnitStatus,
+)
+from productensure.models.supply_chain import Package
 from productensure.repositories.catalog_repo import CatalogRepository
 from productensure.schemas.catalog import (
     ConfirmPrintedResponse,
@@ -24,13 +32,17 @@ from productensure.schemas.catalog import (
     LabelFormat,
     QrJobResponse,
 )
+from productensure.schemas.packaging import PackagingConfigInput
 from productensure.services.audit import record_audit_log
 from productensure.services.pdf_labels import (
     QrLabelItem,
     render_qr_labels_pdf,
     resolve_label_layout,
 )
-from productensure.services.qr_crypto import generate_qr_token_and_url
+from productensure.services.qr_crypto import (
+    generate_package_qr_token_and_url,
+    generate_qr_token_and_url,
+)
 from productensure.services.storage import (
     StorageProvider,
     clamp_presigned_ttl,
@@ -132,6 +144,7 @@ def reserve_qr_job(
     label_format: LabelFormat,
     label_config: CustomLabelConfig | None,
     show_product_name: bool,
+    packaging_config: PackagingConfigInput | None = None,
 ) -> CreateQrJobResponse:
     """Validate layout, reserve batch capacity under lock, and queue QR job (api-spec §5.1)."""
     raw_cfg: dict[str, Any] | None = label_config.model_dump() if label_config is not None else None
@@ -171,6 +184,7 @@ def reserve_qr_job(
         requested_units=requested_units,
         label_format=label_format,
         label_config=persisted_cfg,
+        packaging_config=packaging_config.model_dump() if packaging_config is not None else None,
         status=JobStatus.PENDING,
         progress=0,
         retry_count=0,
@@ -277,6 +291,69 @@ def confirm_qr_job_printed(
     return ConfirmPrintedResponse(pdf_available=False)
 
 
+def _auto_pack_minted_units(
+    db: Session,
+    *,
+    settings: Settings,
+    company_id: uuid.UUID,
+    product_id: uuid.UUID,
+    batch_id: uuid.UUID,
+    unit_ids: list[uuid.UUID],
+    units_per_inner_box: int,
+    inner_boxes_per_master_carton: int | None,
+) -> None:
+    """Group newly minted batch units into INNER_BOX (and optional MASTER_CARTON) packages."""
+    from productensure.services.packaging import make_package_code
+
+    inner_boxes: list[Package] = []
+    for i in range(0, len(unit_ids), units_per_inner_box):
+        chunk_uids = unit_ids[i : i + units_per_inner_box]
+        _, token_hash, kv, _ = generate_package_qr_token_and_url(settings)
+        box = Package(
+            id=uuid.uuid4(),
+            company_id=company_id,
+            package_type=PackageType.INNER_BOX,
+            parent_package_id=None,
+            product_id=product_id,
+            batch_id=batch_id,
+            public_token_hash=token_hash,
+            key_version=kv,
+            package_code=make_package_code(PackageType.INNER_BOX),
+            status=PackageStatus.PACKED,
+            current_holder_id=company_id,
+            unit_count=len(chunk_uids),
+        )
+        db.add(box)
+        db.flush()
+        units = db.scalars(select(QrUnit).where(QrUnit.id.in_(chunk_uids))).all()
+        for u in units:
+            u.package_id = box.id
+        inner_boxes.append(box)
+
+    if inner_boxes_per_master_carton and inner_boxes:
+        for i in range(0, len(inner_boxes), inner_boxes_per_master_carton):
+            box_slice = inner_boxes[i : i + inner_boxes_per_master_carton]
+            _, token_hash, kv, _ = generate_package_qr_token_and_url(settings)
+            carton = Package(
+                id=uuid.uuid4(),
+                company_id=company_id,
+                package_type=PackageType.MASTER_CARTON,
+                parent_package_id=None,
+                product_id=product_id,
+                batch_id=batch_id,
+                public_token_hash=token_hash,
+                key_version=kv,
+                package_code=make_package_code(PackageType.MASTER_CARTON),
+                status=PackageStatus.PACKED,
+                current_holder_id=company_id,
+                unit_count=sum(b.unit_count for b in box_slice),
+            )
+            db.add(carton)
+            db.flush()
+            for b in box_slice:
+                b.parent_package_id = carton.id
+
+
 def _persist_qr_chunk(
     db: Session,
     *,
@@ -287,6 +364,7 @@ def _persist_qr_chunk(
     created_by: uuid.UUID,
     count: int,
     new_progress: int,
+    out_unit_ids: list[uuid.UUID] | None = None,
 ) -> list[QrLabelItem]:
     """Mint one atomic batch of cryptographic QR units and initial GENERATE events."""
     now = datetime.now(UTC)
@@ -325,6 +403,8 @@ def _persist_qr_chunk(
             )
         )
         chunk_items.append(QrLabelItem(verify_url=verify_url))
+        if out_unit_ids is not None:
+            out_unit_ids.append(unit_id)
 
     db.add_all(unit_rows)
     db.flush()
@@ -407,11 +487,14 @@ def run_qr_generation_job(
             product_name = product.name
             requested_units = job.requested_units
             created_by = job.created_by
+            packaging_cfg = dict(job.packaging_config) if job.packaging_config else None
+            product_id = batch.product_id
             job.status = JobStatus.PROCESSING
             job.progress = 0
             db.commit()
 
         minted = 0
+        minted_unit_ids: list[uuid.UUID] = []
         while minted < requested_units:
             batch_count = min(chunk_size, requested_units - minted)
             with session_factory() as db:
@@ -424,10 +507,29 @@ def run_qr_generation_job(
                     created_by=created_by,
                     count=batch_count,
                     new_progress=minted + batch_count,
+                    out_unit_ids=minted_unit_ids,
                 )
                 db.commit()
                 label_items.extend(chunk)
             minted += batch_count
+
+        if packaging_cfg and packaging_cfg.get("units_per_inner_box"):
+            with session_factory() as db:
+                _auto_pack_minted_units(
+                    db,
+                    settings=settings,
+                    company_id=company_id,
+                    product_id=product_id,
+                    batch_id=batch_id,
+                    unit_ids=minted_unit_ids,
+                    units_per_inner_box=int(packaging_cfg["units_per_inner_box"]),
+                    inner_boxes_per_master_carton=(
+                        int(packaging_cfg["inner_boxes_per_master_carton"])
+                        if packaging_cfg.get("inner_boxes_per_master_carton")
+                        else None
+                    ),
+                )
+                db.commit()
 
         pdf_bytes = render_qr_labels_pdf(
             items=label_items,

@@ -206,6 +206,22 @@ class PasswordTokenPurpose(StrEnum):
     RESET = "RESET"
 
 
+class PackageType(StrEnum):
+    INNER_BOX = "INNER_BOX"
+    MASTER_CARTON = "MASTER_CARTON"
+    PALLET = "PALLET"
+    CONTAINER = "CONTAINER"
+
+
+class PackageStatus(StrEnum):
+    PACKED = "PACKED"
+    IN_TRANSIT = "IN_TRANSIT"
+    IN_CUSTODY = "IN_CUSTODY"
+    AT_RETAILER = "AT_RETAILER"
+    UNPACKED = "UNPACKED"
+    REVOKED = "REVOKED"
+
+
 ENUM_SPECS: list[tuple[str, type[StrEnum]]] = [
     ("platform_role", PlatformRole),
     ("user_status", UserStatus),
@@ -236,6 +252,8 @@ ENUM_SPECS: list[tuple[str, type[StrEnum]]] = [
     ("idempotency_status", IdempotencyStatus),
     ("otp_purpose", OtpPurpose),
     ("password_token_purpose", PasswordTokenPurpose),
+    ("package_type", PackageType),
+    ("package_status", PackageStatus),
 ]
 
 

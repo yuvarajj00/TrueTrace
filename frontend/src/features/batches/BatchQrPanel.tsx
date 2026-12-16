@@ -53,6 +53,9 @@ export function BatchQrPanel({
   );
   const [labelFormat, setLabelFormat] = useState<LabelFormat>("A4_4x10");
   const [showProductName, setShowProductName] = useState(false);
+  const [enableAutoPack, setEnableAutoPack] = useState(false);
+  const [unitsPerInnerBox, setUnitsPerInnerBox] = useState("50");
+  const [boxesPerMasterCarton, setBoxesPerMasterCarton] = useState("");
 
   // Custom sheet dimensions (mm) & grid counts used only when labelFormat === "CUSTOM"
   const [pageWidthMm, setPageWidthMm] = useState("210");
@@ -159,6 +162,15 @@ export function BatchQrPanel({
         columns: Number(columns),
         rows: Number(rows),
         margin_mm: Number(marginMm),
+      };
+    }
+    if (enableAutoPack && Number(unitsPerInnerBox) > 0) {
+      payload.packaging_config = {
+        units_per_inner_box: Number(unitsPerInnerBox),
+        inner_boxes_per_master_carton:
+          boxesPerMasterCarton.trim() && Number(boxesPerMasterCarton) > 0
+            ? Number(boxesPerMasterCarton)
+            : null,
       };
     }
 
@@ -509,6 +521,50 @@ export function BatchQrPanel({
                 Include short product name below mandatory SKU &amp; Batch Number
               </label>
             </div>
+
+            <div className="field" style={{ marginBottom: 14 }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                <input
+                  id="qr-auto-pack"
+                  type="checkbox"
+                  checked={enableAutoPack}
+                  onChange={(e) => {
+                    setEnableAutoPack(e.target.checked);
+                    if (isLatestGenerated) setLatestJobId(null);
+                  }}
+                />
+                Auto-pack into Inner Boxes &amp; Master Cartons (Optional)
+              </label>
+            </div>
+
+            {enableAutoPack && (
+              <div className="form-grid" style={{ marginBottom: 14 }}>
+                <div className="field">
+                  <label htmlFor="qr-units-per-box">Units per Inner Box</label>
+                  <input
+                    id="qr-units-per-box"
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={unitsPerInnerBox}
+                    onChange={(e) => setUnitsPerInnerBox(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="qr-boxes-per-carton">Inner Boxes per Master Carton (Optional)</label>
+                  <input
+                    id="qr-boxes-per-carton"
+                    type="number"
+                    min={1}
+                    max={1000}
+                    placeholder="Leave blank to skip cartons"
+                    value={boxesPerMasterCarton}
+                    onChange={(e) => setBoxesPerMasterCarton(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="row-actions">
               <Button

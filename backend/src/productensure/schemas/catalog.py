@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from productensure.models.enums import ActorType, JobStatus, UnitAction, UnitStatus
+from productensure.schemas.packaging import PackagingConfigInput
 
 
 class ProductResponse(BaseModel):
@@ -132,6 +133,7 @@ class CreateQrJobRequest(BaseModel):
     label_format: LabelFormat = "A4_4x10"
     label_config: CustomLabelConfig | None = None
     show_product_name: bool = False
+    packaging_config: PackagingConfigInput | None = None
 
 
 class CreateQrJobResponse(BaseModel):

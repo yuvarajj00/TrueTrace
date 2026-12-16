@@ -78,6 +78,19 @@ export function POSPage() {
   const { me, notifyCompanySuspended } = useAuth();
   const company = me?.active_company;
   const isSuspended = company?.status === "SUSPENDED";
+  const salesRoute =
+    company?.type === "MANUFACTURER"
+      ? "/manufacturer/sales"
+      : company?.type === "RETAILER"
+        ? "/retailer/sales"
+        : "/custody/sales";
+  const inventoryRoute =
+    company?.type === "MANUFACTURER"
+      ? "/manufacturer/stock-360"
+      : company?.type === "RETAILER"
+        ? "/retailer/inventory"
+        : "/custody/inventory";
+  const inventoryLabel = company?.type === "MANUFACTURER" ? "Stock 360°" : "Inventory (FEFO)";
 
   const [submitting, setSubmitting] = useState(false);
   const [lastSale, setLastSale] = useState<SaleRecord | null>(null);
@@ -190,11 +203,11 @@ export function POSPage() {
           </p>
         </div>
         <div className="row-actions">
-          <Link to="/retailer/sales" className="btn btn-gold">
+          <Link to={salesRoute} className="btn btn-gold">
             Sales History
           </Link>
-          <Link to="/retailer/inventory" className="btn btn-line">
-            Inventory (FEFO)
+          <Link to={inventoryRoute} className="btn btn-line">
+            {inventoryLabel}
           </Link>
         </div>
       </div>
