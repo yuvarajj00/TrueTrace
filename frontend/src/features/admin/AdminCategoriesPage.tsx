@@ -12,8 +12,10 @@ import { apiRequest } from "../../lib/api";
 import { formatUtcTimestamp } from "../../lib/format";
 import { extractProblemFeedback, type FormFeedback } from "../../lib/formErrors";
 import type { CategoryItem, PageResponse } from "../../lib/types";
+import { useDebouncedValue } from "../../lib/useDebouncedValue";
 import { useAuth } from "../auth/AuthContext";
 import { AdminLayout } from "./AdminLayout";
+import { ModalDialog } from "./AdminShared";
 
 function toSlug(name: string): string {
   return name
@@ -32,6 +34,8 @@ export function AdminCategoriesPage() {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [filterActive, setFilterActive] = useState<string>("");
   const [searchQ, setSearchQ] = useState<string>("");
+  const debouncedSearch = useDebouncedValue(searchQ, 300);
+  const [loading, setLoading] = useState(true);
 
   const [showCreate, setShowCreate] = useState(false);
   const [newName, setNewName] = useState("");
@@ -39,12 +43,14 @@ export function AdminCategoriesPage() {
   const [slugTouched, setSlugTouched] = useState(false);
   const [newDesc, setNewDesc] = useState("");
   const [newReason, setNewReason] = useState("");
+  const [createFeedback, setCreateFeedback] = useState<FormFeedback | null>(null);
   const [creating, setCreating] = useState(false);
 
   const [editTarget, setEditTarget] = useState<CategoryItem | null>(null);
   const [editName, setEditName] = useState("");
   const [editDesc, setEditDesc] = useState("");
   const [editReason, setEditReason] = useState("");
+  const [editFeedback, setEditFeedback] = useState<FormFeedback | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [toggleTarget, setToggleTarget] = useState<CategoryItem | null>(null);
@@ -55,9 +61,10 @@ export function AdminCategoriesPage() {
   const loadCategories = useCallback(
     async (cursor?: string) => {
       setFeedback(null);
+      if (!cursor) setLoading(true);
       const params = new URLSearchParams({ limit: "30" });
       if (filterActive) params.set("is_active", filterActive);
-      if (searchQ.trim()) params.set("q", searchQ.trim());
+      if (debouncedSearch.trim()) params.set("q", debouncedSearch.trim());
       if (cursor) params.set("cursor", cursor);
 
       try {
@@ -68,9 +75,11 @@ export function AdminCategoriesPage() {
         setNextCursor(res.next_cursor);
       } catch (err) {
         setFeedback(extractProblemFeedback(err));
+      } finally {
+        setLoading(false);
       }
     },
-    [filterActive, searchQ],
+    [debouncedSearch, filterActive],
   );
 
   useEffect(() => {
@@ -80,7 +89,7 @@ export function AdminCategoriesPage() {
   async function handleCreate(ev: FormEvent) {
     ev.preventDefault();
     setCreating(true);
-    setFeedback(null);
+    setCreateFeedback(null);
     setSuccessMsg(null);
     try {
       const created = await apiRequest<CategoryItem>("/api/v1/admin/categories", {
@@ -101,7 +110,7 @@ export function AdminCategoriesPage() {
       setShowCreate(false);
       await loadCategories();
     } catch (err) {
-      setFeedback(extractProblemFeedback(err));
+      setCreateFeedback(extractProblemFeedback(err));
     } finally {
       setCreating(false);
     }
@@ -111,7 +120,7 @@ export function AdminCategoriesPage() {
     ev.preventDefault();
     if (!editTarget) return;
     setSavingEdit(true);
-    setFeedback(null);
+    setEditFeedback(null);
     setSuccessMsg(null);
     try {
       const updated = await apiRequest<CategoryItem>(
@@ -129,7 +138,7 @@ export function AdminCategoriesPage() {
       setSuccessMsg(`Updated category "${updated.name}".`);
       setEditTarget(null);
     } catch (err) {
-      setFeedback(extractProblemFeedback(err));
+      setEditFeedback(extractProblemFeedback(err));
     } finally {
       setSavingEdit(false);
     }
@@ -184,7 +193,9 @@ export function AdminCategoriesPage() {
     {
       key: "updated",
       header: "Updated",
-      render: (row) => formatUtcTimestamp(row.updated_at),
+      render: (row) => (
+        <span style={{ fontSize: 12 }}>{formatUtcTimestamp(row.updated_at)}</span>
+      ),
     },
     {
       key: "actions",
@@ -196,6 +207,7 @@ export function AdminCategoriesPage() {
               variant="line"
               size="sm"
               onClick={() => {
+                setEditFeedback(null);
                 setEditTarget(row);
                 setEditName(row.name);
                 setEditDesc(row.description ?? "");
@@ -229,8 +241,14 @@ export function AdminCategoriesPage() {
           </p>
         </div>
         {canMutate && (
-          <Button variant="pri" onClick={() => setShowCreate((v) => !v)}>
-            {showCreate ? "Close Form" : "+ Add Category"}
+          <Button
+            variant="pri"
+            onClick={() => {
+              setCreateFeedback(null);
+              setShowCreate(true);
+            }}
+          >
+            + Add Category
           </Button>
         )}
       </div>
@@ -246,12 +264,56 @@ export function AdminCategoriesPage() {
         </Callout>
       )}
 
+      <Card flush>
+        <div className="card-body">
+          <div className="filter-bar">
+            <div className="field" style={{ flex: 1 }}>
+              <label htmlFor="cat-flt-q">Search Name or Slug</label>
+              <input
+                id="cat-flt-q"
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.target.value)}
+                placeholder="Name or slug..."
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="cat-flt-active">Status</label>
+              <select
+                id="cat-flt-active"
+                value={filterActive}
+                onChange={(e) => setFilterActive(e.target.value)}
+              >
+                <option value="">All Categories</option>
+                <option value="true">Active Only</option>
+                <option value="false">Inactive Only</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <DataTable
+          columns={columns}
+          rows={items}
+          rowKey={(row) => row.id}
+          nextCursor={nextCursor}
+          onLoadMore={(c) => void loadCategories(c)}
+          emptyText={loading ? "Loading categories..." : "No categories found."}
+        />
+      </Card>
+
       {showCreate && canMutate && (
-        <Card className="mb-16">
-          <h3>Create Industry Category</h3>
+        <ModalDialog
+          title="Create Industry Category"
+          subtitle="Categories appear in Manufacturer SKU creation and organization onboarding."
+          onClose={() => setShowCreate(false)}
+        >
+          {createFeedback && (
+            <Callout title="Creation Failed" tone="bad">
+              <p>{createFeedback.banner}</p>
+            </Callout>
+          )}
           <form onSubmit={handleCreate}>
             <div className="form-grid">
-              <div className={`field ${feedback?.fields.name ? "has-error" : ""}`}>
+              <div className={`field ${createFeedback?.fields.name ? "has-error" : ""}`}>
                 <label htmlFor="cat-name">
                   Category Name <span className="req">*</span>
                 </label>
@@ -266,9 +328,11 @@ export function AdminCategoriesPage() {
                   placeholder="Personal Care & Cosmetics"
                   required
                 />
-                {feedback?.fields.name && <span className="field-error">{feedback.fields.name}</span>}
+                {createFeedback?.fields.name && (
+                  <span className="field-error">{createFeedback.fields.name}</span>
+                )}
               </div>
-              <div className={`field ${feedback?.fields.slug ? "has-error" : ""}`}>
+              <div className={`field ${createFeedback?.fields.slug ? "has-error" : ""}`}>
                 <label htmlFor="cat-slug">
                   URL Slug <span className="req">*</span>
                 </label>
@@ -282,7 +346,9 @@ export function AdminCategoriesPage() {
                   placeholder="personal-care"
                   required
                 />
-                {feedback?.fields.slug && <span className="field-error">{feedback.fields.slug}</span>}
+                {createFeedback?.fields.slug && (
+                  <span className="field-error">{createFeedback.fields.slug}</span>
+                )}
               </div>
               <div className="field full">
                 <label htmlFor="cat-desc">Description</label>
@@ -306,16 +372,28 @@ export function AdminCategoriesPage() {
                 />
               </div>
             </div>
-            <Button type="submit" variant="pri" disabled={creating}>
-              {creating ? "Creating..." : "Create Category"}
-            </Button>
+            <div className="row-actions" style={{ justifyContent: "flex-end" }}>
+              <Button variant="line" onClick={() => setShowCreate(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="pri" disabled={creating}>
+                {creating ? "Creating..." : "Create Category"}
+              </Button>
+            </div>
           </form>
-        </Card>
+        </ModalDialog>
       )}
 
       {editTarget && canMutate && (
-        <Card className="mb-16">
-          <h3>Edit Category — {editTarget.slug}</h3>
+        <ModalDialog
+          title={`Edit Category — ${editTarget.slug}`}
+          onClose={() => setEditTarget(null)}
+        >
+          {editFeedback && (
+            <Callout title="Update Failed" tone="bad">
+              <p>{editFeedback.banner}</p>
+            </Callout>
+          )}
           <form onSubmit={handleSaveEdit}>
             <div className="form-grid">
               <div className="field">
@@ -350,53 +428,17 @@ export function AdminCategoriesPage() {
                 />
               </div>
             </div>
-            <div className="row-actions">
-              <Button type="submit" variant="pri" disabled={savingEdit}>
-                {savingEdit ? "Saving..." : "Save Changes"}
-              </Button>
+            <div className="row-actions" style={{ justifyContent: "flex-end" }}>
               <Button variant="line" onClick={() => setEditTarget(null)}>
                 Cancel
               </Button>
+              <Button type="submit" variant="pri" disabled={savingEdit}>
+                {savingEdit ? "Saving..." : "Save Changes"}
+              </Button>
             </div>
           </form>
-        </Card>
+        </ModalDialog>
       )}
-
-      <Card flush>
-        <div className="card-body">
-          <div className="filter-bar">
-            <div className="field">
-              <label htmlFor="cat-flt-q">Search</label>
-              <input
-                id="cat-flt-q"
-                value={searchQ}
-                onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Name or slug..."
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="cat-flt-active">Status</label>
-              <select
-                id="cat-flt-active"
-                value={filterActive}
-                onChange={(e) => setFilterActive(e.target.value)}
-              >
-                <option value="">All Categories</option>
-                <option value="true">Active Only</option>
-                <option value="false">Inactive Only</option>
-              </select>
-            </div>
-          </div>
-        </div>
-        <DataTable
-          columns={columns}
-          rows={items}
-          rowKey={(row) => row.id}
-          nextCursor={nextCursor}
-          onLoadMore={(c) => void loadCategories(c)}
-          emptyText="No categories found."
-        />
-      </Card>
 
       {toggleTarget && (
         <ReasonModal

@@ -20,5 +20,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     globals: true,
+    env: {
+      VITE_API_BASE_URL: "",
+    },
   },
 });

@@ -17,6 +17,7 @@ from productensure.models.enums import (
     AlertType,
     CompanyStatus,
     CompanyType,
+    PartnerLinkStatus,
     PlatformRole,
     ReportStatus,
     Severity,
@@ -24,13 +25,27 @@ from productensure.models.enums import (
 from productensure.schemas.admin import (
     AdminCompanyDetail,
     AdminCompanyItem,
+    AdminCompanyMemberItem,
+    AdminCompanyPartnerLinkItem,
     AdminInviteMemberRequest,
+    AdminOverviewResponse,
     AdminReasonRequest,
+    AdminStaffAssigneeItem,
     AdminStaffItem,
+    AdminUnitDetailResponse,
     AuditLogItem,
     CreateCategoryAdminRequest,
     CreateCompanyAdminRequest,
     CreateStaffRequest,
+    FraudSummaryResponse,
+    OpsActionQueueResponse,
+    OpsSummaryResponse,
+    SupportEscalateRequest,
+    SupportEscalationItem,
+    SupportInvitesResponse,
+    SupportResendMemberInviteResponse,
+    SupportResendPartnerInviteResponse,
+    SupportSummaryResponse,
     UpdateCategoryAdminRequest,
     UpdateStaffRequest,
 )
@@ -49,14 +64,28 @@ from productensure.services.admin import (
     clear_rejected_partner_link_admin,
     create_category_admin,
     create_company_admin,
+    create_support_escalation_admin,
     get_company_detail_admin,
     get_company_unit_admin,
+    get_fraud_summary_admin,
+    get_ops_action_queue_admin,
+    get_ops_summary_admin,
+    get_platform_overview_admin,
+    get_support_summary_admin,
+    get_unit_by_id_admin,
     invite_company_member_admin,
     invite_or_promote_staff_admin,
     list_audit_logs_admin,
     list_categories_admin,
     list_companies_admin,
+    list_company_members_admin,
+    list_company_partners_admin,
     list_staff_admin,
+    list_staff_assignees_admin,
+    list_support_escalations_admin,
+    list_support_invites_admin,
+    resend_member_invite_support,
+    resend_partner_invite_support,
     resolve_missing_found_admin,
     revoke_company_unit_admin,
     set_company_status_admin,
@@ -105,6 +134,190 @@ FraudAdmin = Annotated[
     AuthenticatedActor,
     Depends(require_platform_admin(PlatformRole.SUPER_ADMIN, PlatformRole.FRAUD_ANALYST)),
 ]
+SupportAdmin = Annotated[
+    AuthenticatedActor,
+    Depends(
+        require_platform_admin(
+            PlatformRole.SUPER_ADMIN, PlatformRole.PLATFORM_OPS, PlatformRole.SUPPORT
+        )
+    ),
+]
+
+
+@router.get("/overview", response_model=AdminOverviewResponse)
+def admin_get_overview(
+    _actor: ReadAdmin,
+    db: Annotated[Session, Depends(get_db)],
+) -> AdminOverviewResponse:
+    """Fetch platform-wide governance, tier, partner-link, and fraud counts."""
+    return get_platform_overview_admin(db)
+
+
+@router.get("/ops/summary", response_model=OpsSummaryResponse)
+def admin_get_ops_summary(
+    _actor: OpsAdmin,
+    db: Annotated[Session, Depends(get_db)],
+) -> OpsSummaryResponse:
+    """Fetch Platform Ops metrics (categories, missing units, rejected links, escalations)."""
+    return get_ops_summary_admin(db)
+
+
+@router.get("/ops/action-queue", response_model=OpsActionQueueResponse)
+def admin_get_ops_action_queue(
+    actor: OpsAdmin,
+    db: Annotated[Session, Depends(get_db)],
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> OpsActionQueueResponse:
+    """Fetch actionable Platform Ops override queues (rejected links, suspended orgs, missing units, escalations)."""
+    return get_ops_action_queue_admin(db, actor, limit=limit)
+
+
+@router.get("/fraud/summary", response_model=FraudSummaryResponse)
+def admin_get_fraud_summary(
+    _actor: FraudAdmin,
+    db: Annotated[Session, Depends(get_db)],
+) -> FraudSummaryResponse:
+    """Fetch Fraud Analyst rule-type breakdown, severity, and escalation counts (`FraudAdmin`)."""
+    return get_fraud_summary_admin(db)
+
+
+@router.get("/support/summary", response_model=SupportSummaryResponse)
+def admin_get_support_summary(
+    _actor: ReadAdmin,
+    db: Annotated[Session, Depends(get_db)],
+) -> SupportSummaryResponse:
+    """Fetch Support Desk invite, member activation, and escalation counts."""
+    return get_support_summary_admin(db)
+
+
+@router.get("/support/invites", response_model=SupportInvitesResponse)
+def admin_list_support_invites(
+    actor: SupportAdmin,
+    db: Annotated[Session, Depends(get_db)],
+    status: str | None = None,
+    q: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+) -> SupportInvitesResponse:
+    """List pending/expired partner invites and INVITED company members for Support assist."""
+    return list_support_invites_admin(db, actor, status_filter=status, q=q, limit=limit)
+
+
+@router.post(
+    "/support/partner-invites/{invite_id}/resend",
+    response_model=SupportResendPartnerInviteResponse,
+)
+async def admin_support_resend_partner_invite(
+    invite_id: uuid.UUID,
+    body: AdminReasonRequest,
+    request: Request,
+    actor: SupportAdmin,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    email_provider: Annotated[EmailProvider, Depends(get_email_provider)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> Response:
+    """Rotate and extend a pending or expired delegated partner invite [I]."""
+
+    def _action() -> tuple[int, dict[str, object]]:
+        res = resend_partner_invite_support(
+            db,
+            actor,
+            settings=settings,
+            email_provider=email_provider,
+            invite_id=invite_id,
+            reason=body.reason,
+        )
+        return 200, res.model_dump(mode="json")
+
+    return await execute_idempotent(
+        request,
+        db,
+        user_id=actor.user_id,
+        company_id=None,
+        idempotency_key_header=idempotency_key,
+        action=_action,
+    )
+
+
+@router.post(
+    "/support/companies/{company_id}/members/{user_id}/resend-invite",
+    response_model=SupportResendMemberInviteResponse,
+)
+async def admin_support_resend_member_invite(
+    company_id: uuid.UUID,
+    user_id: uuid.UUID,
+    body: AdminReasonRequest,
+    request: Request,
+    actor: SupportAdmin,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    email_provider: Annotated[EmailProvider, Depends(get_email_provider)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> Response:
+    """Re-issue a 7-day activation invite link for an INVITED company member [I]."""
+
+    def _action() -> tuple[int, dict[str, object]]:
+        res = resend_member_invite_support(
+            db,
+            actor,
+            settings=settings,
+            email_provider=email_provider,
+            company_id=company_id,
+            user_id=user_id,
+            reason=body.reason,
+        )
+        return 200, res.model_dump(mode="json")
+
+    return await execute_idempotent(
+        request,
+        db,
+        user_id=actor.user_id,
+        company_id=None,
+        idempotency_key_header=idempotency_key,
+        action=_action,
+    )
+
+
+@router.get("/support/escalations", response_model=list[SupportEscalationItem])
+def admin_list_support_escalations(
+    actor: ReadAdmin,
+    db: Annotated[Session, Depends(get_db)],
+    limit: Annotated[int, Query(ge=1, le=50)] = 15,
+) -> list[SupportEscalationItem]:
+    """List Support escalation handoffs enriched with live target status."""
+    return list_support_escalations_admin(db, actor, limit=limit)
+
+
+@router.post("/support/escalate", response_model=SupportEscalationItem, status_code=201)
+async def admin_create_support_escalation(
+    body: SupportEscalateRequest,
+    request: Request,
+    actor: SupportAdmin,
+    db: Annotated[Session, Depends(get_db)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> Response:
+    """Route a validated consumer report, fraud alert, unit, or tenant issue to Ops/Fraud [I]."""
+
+    def _action() -> tuple[int, dict[str, object]]:
+        res = create_support_escalation_admin(
+            db,
+            actor,
+            target_team=body.target_team,
+            entity_type=body.entity_type,
+            entity_id=body.entity_id,
+            summary=body.summary,
+            reason=body.reason,
+        )
+        return 201, res.model_dump(mode="json")
+
+    return await execute_idempotent(
+        request,
+        db,
+        user_id=actor.user_id,
+        company_id=None,
+        idempotency_key_header=idempotency_key,
+        action=_action,
+    )
 
 
 @router.get("/companies", response_model=PageResponse[AdminCompanyItem])
@@ -113,8 +326,11 @@ def admin_list_companies(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     company_type: Annotated[CompanyType | None, Query(alias="type")] = None,
+    downstream_only: bool = False,
     status: CompanyStatus | None = None,
     q: str | None = None,
+    brand_company_id: uuid.UUID | None = None,
+    link_status: PartnerLinkStatus | None = None,
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
 ) -> PageResponse[AdminCompanyItem]:
@@ -124,15 +340,15 @@ def admin_list_companies(
         actor,
         settings=settings,
         company_type=company_type,
+        downstream_only=downstream_only,
         status=status,
         q=q,
+        brand_company_id=brand_company_id,
+        link_status=link_status,
         limit=limit,
         cursor=cursor,
     )
-    return PageResponse(
-        items=[AdminCompanyItem.model_validate(c) for c in items],
-        next_cursor=next_cursor,
-    )
+    return PageResponse(items=items, next_cursor=next_cursor)
 
 
 @router.post("/companies", response_model=AdminCompanyItem, status_code=201)
@@ -187,13 +403,45 @@ def admin_get_company(
     db: Annotated[Session, Depends(get_db)],
 ) -> AdminCompanyDetail:
     """Get company detail with member & brand link summary (§9.3)."""
-    company, members, links = get_company_detail_admin(db, actor, company_id=company_id)
-    base = AdminCompanyItem.model_validate(company)
-    return AdminCompanyDetail(
-        **base.model_dump(),
-        member_count=members,
-        partner_link_count=links,
+    return get_company_detail_admin(db, actor, company_id=company_id)
+
+
+@router.get(
+    "/companies/{company_id}/partners",
+    response_model=PageResponse[AdminCompanyPartnerLinkItem],
+)
+def admin_list_company_partners(
+    company_id: uuid.UUID,
+    actor: ReadAdmin,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    status: PartnerLinkStatus | None = None,
+    partner_type: CompanyType | None = None,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
+) -> PageResponse[AdminCompanyPartnerLinkItem]:
+    """List downstream partners for a brand or authorized brands for a partner."""
+    items, next_cursor = list_company_partners_admin(
+        db,
+        actor,
+        settings=settings,
+        company_id=company_id,
+        status=status,
+        partner_type=partner_type,
+        limit=limit,
+        cursor=cursor,
     )
+    return PageResponse(items=items, next_cursor=next_cursor)
+
+
+@router.get("/companies/{company_id}/members", response_model=list[AdminCompanyMemberItem])
+def admin_list_company_members(
+    company_id: uuid.UUID,
+    actor: ReadAdmin,
+    db: Annotated[Session, Depends(get_db)],
+) -> list[AdminCompanyMemberItem]:
+    """List existing team members belonging to `company_id`."""
+    return list_company_members_admin(db, actor, company_id=company_id)
 
 
 @router.post("/companies/{company_id}/suspend", response_model=AdminCompanyItem)
@@ -340,6 +588,15 @@ async def admin_clear_rejected_partner_link(
     )
 
 
+@router.get("/staff/assignees", response_model=list[AdminStaffAssigneeItem])
+def admin_list_staff_assignees(
+    _actor: FraudAdmin,
+    db: Annotated[Session, Depends(get_db)],
+) -> list[AdminStaffAssigneeItem]:
+    """List active internal platform staff options for fraud alert assignment (`FraudAdmin`)."""
+    return list_staff_assignees_admin(db)
+
+
 @router.get("/staff", response_model=PageResponse[AdminStaffItem])
 def admin_list_staff(
     actor: SuperAdmin,
@@ -425,6 +682,8 @@ def admin_list_audit_logs(
     company_id: uuid.UUID | None = None,
     actor_user_id: uuid.UUID | None = None,
     entity_type: str | None = None,
+    action: str | None = None,
+    exclude_reads: bool = False,
     dt_from: Annotated[datetime | None, Query(alias="from")] = None,
     dt_to: Annotated[datetime | None, Query(alias="to")] = None,
     cursor: str | None = None,
@@ -438,15 +697,14 @@ def admin_list_audit_logs(
         company_id=company_id,
         actor_user_id=actor_user_id,
         entity_type=entity_type,
+        action=action,
+        exclude_reads=exclude_reads,
         dt_from=dt_from,
         dt_to=dt_to,
         limit=limit,
         cursor=cursor,
     )
-    return PageResponse(
-        items=[AuditLogItem.model_validate(row) for row in items],
-        next_cursor=next_cursor,
-    )
+    return PageResponse(items=items, next_cursor=next_cursor)
 
 
 @router.get("/categories", response_model=PageResponse[CategoryResponse])
@@ -526,6 +784,16 @@ def admin_update_category(
         reason=body.reason,
     )
     return CategoryResponse.model_validate(cat)
+
+
+@router.get("/units/{qr_unit_id}", response_model=AdminUnitDetailResponse)
+def admin_get_unit(
+    qr_unit_id: uuid.UUID,
+    actor: ReadAdmin,
+    db: Annotated[Session, Depends(get_db)],
+) -> AdminUnitDetailResponse:
+    """Global unit inspection across brands & holders (`ReadAdmin`)."""
+    return get_unit_by_id_admin(db, actor, unit_id=qr_unit_id)
 
 
 @router.get("/companies/{company_id}/units/{qr_unit_id}", response_model=UnitDetailResponse)
@@ -686,12 +954,13 @@ def admin_list_device_blocklist(
     actor: FraudAdmin,
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    q: str | None = None,
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
 ) -> PageResponse[DeviceBlocklistItemResponse]:
     """List synthetic/attack device hashes on the fraud blocklist (`FraudAdmin`, §9.14)."""
     items, next_cursor = list_device_blocklist_admin(
-        db, actor, settings=settings, limit=limit, cursor=cursor
+        db, actor, settings=settings, q=q, limit=limit, cursor=cursor
     )
     return PageResponse(items=items, next_cursor=next_cursor)
 
@@ -727,12 +996,13 @@ def admin_list_fraud_reports(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
     status: ReportStatus | None = None,
+    q: str | None = None,
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
 ) -> PageResponse[AdminFraudReportItemResponse]:
     """List public consumer OTP fraud reports without secret/phone hashes (`ReadAdmin`, §9.16)."""
     items, next_cursor = list_fraud_reports_admin(
-        db, actor, settings=settings, status=status, limit=limit, cursor=cursor
+        db, actor, settings=settings, status=status, q=q, limit=limit, cursor=cursor
     )
     return PageResponse(items=items, next_cursor=next_cursor)
 

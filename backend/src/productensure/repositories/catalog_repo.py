@@ -175,6 +175,7 @@ class CatalogRepository:
         *,
         batch_id: uuid.UUID | None,
         status: UnitStatus | None,
+        unpacked_only: bool = False,
         limit: int,
         cursor: DecodedCursor | None,
     ) -> list[tuple[QrUnit, Batch]]:
@@ -182,6 +183,8 @@ class CatalogRepository:
         stmt = select(QrUnit, Batch).join(Batch, Batch.id == QrUnit.batch_id).where(vis)
         if batch_id is not None:
             stmt = stmt.where(QrUnit.batch_id == batch_id)
+        if unpacked_only:
+            stmt = stmt.where(QrUnit.package_id.is_(None))
         if status is not None:
             effective_expr = case(
                 (Batch.revoked_at.is_not(None), UnitStatus.REVOKED),

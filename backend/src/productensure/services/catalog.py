@@ -499,6 +499,7 @@ def list_units(
     settings: Settings,
     batch_id: uuid.UUID | None,
     status: UnitStatus | None,
+    unpacked_only: bool = False,
     limit: int,
     cursor: str | None,
 ) -> tuple[list[UnitResponse], str | None]:
@@ -507,10 +508,17 @@ def list_units(
         "type": ctx.company_type.value,
         "bid": str(batch_id) if batch_id else "",
         "st": status.value if status else "",
+        "unp": "1" if unpacked_only else "",
     }
     decoded = decode_cursor(settings, cursor=cursor, filters=filters) if cursor else None
     rows = CatalogRepository.list_units(
-        db, ctx, batch_id=batch_id, status=status, limit=limit, cursor=decoded
+        db,
+        ctx,
+        batch_id=batch_id,
+        status=status,
+        unpacked_only=unpacked_only,
+        limit=limit,
+        cursor=decoded,
     )
     has_more = len(rows) > limit
     items = rows[:limit]

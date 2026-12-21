@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import uuid
 from dataclasses import dataclass
 from typing import Literal
 
@@ -102,6 +103,43 @@ def generate_package_qr_token_and_url(
 ) -> tuple[str, str, int, str]:
     """Generate new `(token, token_hash, key_version, full_package_url)` for packaging QRs."""
     return _generate_signed_token_and_url(settings, prefix="pkg1", url_segment="p")
+
+
+def derive_package_qr_token_and_url(
+    settings: Settings,
+    *,
+    package_id: uuid.UUID,
+    key_version: int | None = None,
+) -> tuple[str, str, int, str]:
+    """Derive deterministic `(token, token_hash, key_version, full_package_url)` for a package.
+
+    Derives the package token via HMAC-SHA256 from `(package_id, key_version)` using the
+    configured QR signing secret so on-demand PDF label rendering can reconstruct the exact
+    cryptographically signed `/p/{kv}.{token}.{sig}` URL without storing plaintext tokens.
+    """
+    if key_version is None:
+        active_keys = [k for k in settings.qr_keys if k.status == "ACTIVE"]
+        if not active_keys:
+            raise RuntimeError("No ACTIVE QR signing key configured in QR_KEYS_JSON")
+        key_cfg = active_keys[0]
+    else:
+        matched = next((k for k in settings.qr_keys if k.kv == key_version), None)
+        if matched is None:
+            raise RuntimeError(f"QR signing key version {key_version} not found in QR_KEYS_JSON")
+        key_cfg = matched
+
+    raw_digest = hmac.new(
+        key_cfg.secret.encode(),
+        f"pkg-token|{key_cfg.kv}|{package_id}".encode(),
+        hashlib.sha256,
+    ).digest()
+    raw_128 = int.from_bytes(raw_digest[:16], "big")
+    token = base62_encode_int(raw_128).rjust(22, "0")
+    sig = compute_package_qr_signature(key_cfg.secret, kv=key_cfg.kv, token=token)
+    kv_b62 = base62_encode_int(key_cfg.kv)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    base = settings.public_verify_base_url.rstrip("/")
+    return token, token_hash, key_cfg.kv, f"{base}/p/{kv_b62}.{token}.{sig}"
 
 
 def _extract_compact_payload(raw_code: str, *, url_segment: str) -> str | None:

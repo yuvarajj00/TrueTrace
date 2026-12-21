@@ -4,11 +4,13 @@ import uuid
 from datetime import UTC, date, datetime
 
 from productensure.core.config import get_settings
+from productensure.core.errors import AppError
 from productensure.models.enums import PackageStatus, PackageType
 from productensure.schemas.packaging import PackageDetailResponse
 from productensure.services.packaging import make_package_code
 from productensure.services.pdf_labels import render_single_package_label_pdf
 from productensure.services.qr_crypto import (
+    derive_package_qr_token_and_url,
     generate_package_qr_token_and_url,
     generate_qr_token_and_url,
     normalize_b2b_package_or_unit_qr_input,
@@ -96,3 +98,52 @@ def test_render_single_package_label_pdf_homogeneous_and_mixed() -> None:
     pdf_mix = render_single_package_label_pdf(mixed_container, settings=settings)
     assert pdf_mix.startswith(b"%PDF-")
     assert len(pdf_mix) > 500
+
+
+def test_derive_package_qr_token_is_deterministic_and_verifiable() -> None:
+    settings = get_settings()
+    pkg_id = uuid.uuid4()
+
+    tok1, hash1, kv1, url1 = derive_package_qr_token_and_url(settings, package_id=pkg_id)
+    tok2, hash2, kv2, url2 = derive_package_qr_token_and_url(
+        settings, package_id=pkg_id, key_version=kv1
+    )
+
+    assert tok1 == tok2
+    assert hash1 == hash2
+    assert kv1 == kv2
+    assert url1 == url2
+    assert "/p/" in url1
+
+    _, kind, verified = normalize_b2b_package_or_unit_qr_input(settings, url1)
+    assert kind == "PACKAGE"
+    assert verified is not None
+    assert verified.token_hash == hash1
+    assert verified.key_version == kv1
+
+
+def test_render_single_package_label_pdf_requires_signed_qr_url() -> None:
+    settings = get_settings()
+    detail = PackageDetailResponse(
+        id=uuid.uuid4(),
+        company_id=uuid.uuid4(),
+        package_type=PackageType.MASTER_CARTON,
+        parent_package_id=None,
+        product_id=uuid.uuid4(),
+        product_name="Dolo 650mg",
+        batch_id=uuid.uuid4(),
+        batch_number="B-2026-01",
+        exp_date=date(2028, 12, 31),
+        package_code="CTN-UNSIGNED1",
+        status=PackageStatus.PACKED,
+        current_holder_id=uuid.uuid4(),
+        unit_count=10,
+        children_count=1,
+        created_at=datetime.now(UTC),
+        qr_url=None,
+    )
+    try:
+        render_single_package_label_pdf(detail, settings=settings)
+        raise AssertionError("Expected AppError when qr_url is missing")
+    except AppError as exc:
+        assert exc.code == "VALIDATION_FAILED"

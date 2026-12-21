@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Badge,
   Button,
@@ -56,11 +56,29 @@ export function ShipmentsPage({
   const canResolveLost = isManufacturer && (role === "COMPANY_ADMIN" || role === "MANAGER");
   const acceptBaseRoute = isRetailer ? "/retailer/accept" : "/custody/accept";
 
-  const [showDispatch, setShowDispatch] = useState(defaultShowDispatch && canDispatch);
-  const [statusFilter, setStatusFilter] = useState<string>("");
-  const [directionFilter, setDirectionFilter] = useState<string>(
-    isManufacturer ? "outgoing" : isRetailer ? "incoming" : "",
+  const [searchParams] = useSearchParams();
+  const initialDispatchMode =
+    searchParams.get("dispatch") === "container" ? ("container" as const) : undefined;
+  const initialPackageIds = (searchParams.get("pkgs") ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const defaultDirection = isManufacturer ? "outgoing" : isRetailer ? "incoming" : "";
+  const urlStatusParam = searchParams.get("status") ?? "";
+  const urlDirectionParam = searchParams.get("direction");
+
+  const [showDispatch, setShowDispatch] = useState(
+    (defaultShowDispatch || initialDispatchMode === "container") && canDispatch,
   );
+  const [statusFilter, setStatusFilter] = useState<string>(urlStatusParam);
+  const [directionFilter, setDirectionFilter] = useState<string>(
+    urlDirectionParam ?? defaultDirection,
+  );
+
+  useEffect(() => {
+    setStatusFilter(searchParams.get("status") ?? "");
+    setDirectionFilter(searchParams.get("direction") ?? defaultDirection);
+  }, [defaultDirection, searchParams]);
 
   const [shipments, setShipments] = useState<ShipmentRecord[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -337,6 +355,8 @@ export function ShipmentsPage({
       {showDispatch && canDispatch && (
         <DispatchPanel
           companyType={companyType}
+          initialMode={initialDispatchMode}
+          initialPackageIds={initialPackageIds}
           onCompanySuspended={notifyCompanySuspended}
           onClose={() => setShowDispatch(false)}
           onDispatched={async (created) => {
@@ -430,8 +450,14 @@ export function ShipmentsPage({
                 <Badge tone={SHIPMENT_STATUS_TONE[selectedDetail.status]} dot>
                   {selectedDetail.status}
                 </Badge>
-                <Button variant="line" size="sm" onClick={() => setSelectedDetail(null)}>
-                  Close
+                <Button
+                  variant="line"
+                  size="sm"
+                  className="btn-close-x"
+                  aria-label="Close"
+                  onClick={() => setSelectedDetail(null)}
+                >
+                  ✕
                 </Button>
               </div>
             </div>

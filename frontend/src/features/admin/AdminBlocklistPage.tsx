@@ -13,33 +13,42 @@ import { formatUtcTimestamp } from "../../lib/format";
 import { extractProblemFeedback } from "../../lib/formErrors";
 import { shortHash } from "../../lib/fraudDisplay";
 import type { DeviceBlocklistItem, PageResponse } from "../../lib/types";
+import { useDebouncedValue } from "../../lib/useDebouncedValue";
 import { AdminLayout } from "./AdminLayout";
+import { IdChip } from "./AdminShared";
 
 export function AdminBlocklistPage() {
   const [items, setItems] = useState<DeviceBlocklistItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [searchQ, setSearchQ] = useState("");
+  const debouncedSearch = useDebouncedValue(searchQ, 300);
+
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [unblockTarget, setUnblockTarget] = useState<DeviceBlocklistItem | null>(null);
 
-  const loadBlocklist = useCallback(async (cursor?: string) => {
-    setErrorMsg(null);
-    if (!cursor) setLoading(true);
-    const params = new URLSearchParams({ limit: "25" });
-    if (cursor) params.set("cursor", cursor);
-    try {
-      const res = await apiRequest<PageResponse<DeviceBlocklistItem>>(
-        `/api/v1/admin/device-blocklist?${params.toString()}`,
-      );
-      setItems((prev) => (cursor ? [...prev, ...res.items] : res.items));
-      setNextCursor(res.next_cursor);
-    } catch (err) {
-      setErrorMsg(extractProblemFeedback(err).banner);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadBlocklist = useCallback(
+    async (cursor?: string) => {
+      setErrorMsg(null);
+      if (!cursor) setLoading(true);
+      const params = new URLSearchParams({ limit: "25" });
+      if (debouncedSearch.trim()) params.set("q", debouncedSearch.trim());
+      if (cursor) params.set("cursor", cursor);
+      try {
+        const res = await apiRequest<PageResponse<DeviceBlocklistItem>>(
+          `/api/v1/admin/device-blocklist?${params.toString()}`,
+        );
+        setItems((prev) => (cursor ? [...prev, ...res.items] : res.items));
+        setNextCursor(res.next_cursor);
+      } catch (err) {
+        setErrorMsg(extractProblemFeedback(err).banner);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [debouncedSearch],
+  );
 
   useEffect(() => {
     void loadBlocklist();
@@ -63,19 +72,22 @@ export function AdminBlocklistPage() {
     {
       key: "hash",
       header: "Device ID Hash",
-      render: (row) => (
-        <code title={row.device_id_hash} style={{ fontSize: 12 }}>
-          {shortHash(row.device_id_hash)}
-        </code>
-      ),
+      render: (row) => <IdChip id={row.device_id_hash} />,
     },
     {
       key: "alert",
-      header: "Source Alert",
+      header: "Source Alert & Brand",
       render: (row) => (
-        <Link to={`/admin/alerts/${row.alert_id}`} className="mono" style={{ fontSize: 12 }}>
-          {shortHash(row.alert_id)}
-        </Link>
+        <div>
+          <Link to={`/admin/alerts/${row.alert_id}`} className="table-link mono" style={{ fontSize: 12 }}>
+            Alert {shortHash(row.alert_id)}
+          </Link>
+          {row.brand_name && (
+            <div className="muted" style={{ fontSize: 11.5, marginTop: 2 }}>
+              {row.brand_name}
+            </div>
+          )}
+        </div>
       ),
     },
     {
@@ -84,9 +96,16 @@ export function AdminBlocklistPage() {
       render: (row) => <span>{row.reason}</span>,
     },
     {
-      key: "created",
-      header: "Blocked At",
-      render: (row) => <span style={{ fontSize: 12 }}>{formatUtcTimestamp(row.created_at)}</span>,
+      key: "by",
+      header: "Blocked By",
+      render: (row) => (
+        <div>
+          <div style={{ fontSize: 12.5 }}>{row.created_by_email ?? shortHash(row.created_by)}</div>
+          <div className="muted" style={{ fontSize: 11 }}>
+            {formatUtcTimestamp(row.created_at)}
+          </div>
+        </div>
+      ),
     },
     {
       key: "action",
@@ -126,6 +145,22 @@ export function AdminBlocklistPage() {
       )}
 
       <Card flush>
+        <div className="card-body">
+          <div className="filter-bar">
+            <div className="field" style={{ flex: 1 }}>
+              <label htmlFor="blk-search">Search Hash, Brand, or Reason</label>
+              <input
+                id="blk-search"
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.target.value)}
+                placeholder="Search device hash, brand name, or block reason..."
+              />
+            </div>
+            <Button variant="line" size="sm" onClick={() => void loadBlocklist()}>
+              Refresh
+            </Button>
+          </div>
+        </div>
         <DataTable
           columns={columns}
           rows={items}

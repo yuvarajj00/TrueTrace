@@ -22,13 +22,20 @@ import {
 
 export function AcceptPage() {
   const { shipmentId = "" } = useParams();
+  return <AcceptPageContent key={shipmentId} shipmentId={shipmentId} />;
+}
+
+function AcceptPageContent({ shipmentId }: { shipmentId: string }) {
   const { me, notifyCompanySuspended } = useAuth();
   const company = me?.active_company;
   const backRoute = company?.type === "RETAILER" ? "/retailer/shipments" : "/custody/shipments";
 
+  const [initialDraft] = useState(() =>
+    shipmentId ? loadAcceptDraft(shipmentId) : { codes: [], idempotencyKey: "" },
+  );
   const [shipment, setShipment] = useState<ShipmentDetailRecord | null>(null);
-  const [scannedCodes, setScannedCodes] = useState<string[]>([]);
-  const [idemKey, setIdemKey] = useState<string>("");
+  const [scannedCodes, setScannedCodes] = useState<string[]>(initialDraft.codes);
+  const [idemKey, setIdemKey] = useState<string>(initialDraft.idempotencyKey);
 
   const [submitting, setSubmitting] = useState(false);
   const [missingCountPrompt, setMissingCountPrompt] = useState<number | null>(null);
@@ -38,13 +45,6 @@ export function AcceptPage() {
   const [pkgResult, setPkgResult] = useState<PackageScanAcceptResponse | null>(null);
   const [feedback, setFeedback] = useState<FormFeedback | null>(null);
   const [brandBlockedMsg, setBrandBlockedMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!shipmentId) return;
-    const draft = loadAcceptDraft(shipmentId);
-    setScannedCodes(draft.codes);
-    setIdemKey(draft.idempotencyKey);
-  }, [shipmentId]);
 
   useEffect(() => {
     if (!shipmentId) return;
@@ -221,13 +221,39 @@ export function AcceptPage() {
           </Callout>
 
           <div className="grid g-3 mb-16">
-            <KPICard label="Accepted" value={result.summary.accepted} accent="green" />
-            <KPICard label="Marked Missing" value={result.summary.missing} accent="red" />
-            <KPICard label="Rejected Scans" value={result.summary.rejected} accent="gold" />
+            <KPICard
+              label="Accepted"
+              value={result.summary.accepted}
+              accent="green"
+              to={company?.type === "RETAILER" ? "/retailer/inventory" : "/custody/inventory"}
+              hint="Inventory →"
+            />
+            <KPICard
+              label="Marked Missing"
+              value={result.summary.missing}
+              accent="red"
+              to={backRoute}
+              hint="Shipments →"
+            />
+            <KPICard
+              label="Rejected Scans"
+              value={result.summary.rejected}
+              accent="gold"
+              to={result.rejected.length > 0 ? undefined : backRoute}
+              onClick={
+                result.rejected.length > 0
+                  ? () =>
+                      document
+                        .getElementById("accept-rejected-scans")
+                        ?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+                  : undefined
+              }
+              hint={result.rejected.length > 0 ? "View details ↓" : "Shipments →"}
+            />
           </div>
 
           {result.rejected.length > 0 && (
-            <div className="mb-16">
+            <div id="accept-rejected-scans" className="mb-16">
               <h4>Rejected Scans</h4>
               <ul>
                 {result.rejected.map((rej) => (
@@ -252,7 +278,7 @@ export function AcceptPage() {
               company in one step.
             </p>
             <div className="filter-bar" style={{ marginBottom: 0 }}>
-              <div className="field" style={{ flex: 1, minWidth: 260 }}>
+              <div className="field" style={{ flex: 1, minWidth: "min(260px, 100%)" }}>
                 <label htmlFor="pkg-qr-scan">Package / Container QR</label>
                 <input
                   id="pkg-qr-scan"

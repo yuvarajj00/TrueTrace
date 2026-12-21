@@ -47,7 +47,9 @@ def _require_non_empty(val: str | None, *, field: str, message: str) -> str:
     return clean
 
 
-def _serialize_admin_alert(alert: FraudAlert, company_name: str) -> AdminAlertResponse:
+def _serialize_admin_alert(
+    alert: FraudAlert, company_name: str, assigned_to_email: str | None = None
+) -> AdminAlertResponse:
     return AdminAlertResponse(
         id=alert.id,
         company_id=alert.company_id,
@@ -61,6 +63,7 @@ def _serialize_admin_alert(alert: FraudAlert, company_name: str) -> AdminAlertRe
         status=alert.status,
         disposition=alert.disposition,
         assigned_to=alert.assigned_to,
+        assigned_to_email=assigned_to_email,
         resolution_reason=alert.resolution_reason,
         detected_at=alert.detected_at,
         resolved_at=alert.resolved_at,
@@ -68,10 +71,17 @@ def _serialize_admin_alert(alert: FraudAlert, company_name: str) -> AdminAlertRe
     )
 
 
-def _serialize_report(report: FraudReport) -> AdminFraudReportItemResponse:
+def _serialize_report(
+    report: FraudReport,
+    *,
+    brand_company_id: uuid.UUID | None = None,
+    brand_name: str | None = None,
+) -> AdminFraudReportItemResponse:
     return AdminFraudReportItemResponse(
         id=report.id,
         qr_unit_id=report.qr_unit_id,
+        brand_company_id=brand_company_id,
+        brand_name=brand_name,
         reported_code_present=report.reported_code_hash is not None,
         description=report.description,
         status=report.status,
@@ -121,7 +131,10 @@ def list_alerts_admin(
 
     has_more = len(rows) > limit
     page = rows[:limit]
-    items = [_serialize_admin_alert(al, cname) for al, cname in page]
+    items = [
+        _serialize_admin_alert(al, cname, assigned_email)
+        for al, cname, assigned_email in page
+    ]
     next_cursor = (
         encode_cursor(
             settings,
@@ -145,7 +158,7 @@ def get_alert_admin(
     row = FraudAdminRepository.get_alert_with_company(db, alert_id=alert_id)
     if row is None:
         raise AppError("NOT_FOUND")
-    alert, cname = row
+    alert, cname, assigned_email = row
     record_audit_log(
         db,
         actor_user_id=actor.user_id,
@@ -156,7 +169,7 @@ def get_alert_admin(
         entity_id=alert.id,
     )
     db.commit()
-    return _serialize_admin_alert(alert, cname)
+    return _serialize_admin_alert(alert, cname, assigned_email)
 
 
 def list_alert_scans_admin(
@@ -169,7 +182,7 @@ def list_alert_scans_admin(
     row = FraudAdminRepository.get_alert_with_company(db, alert_id=alert_id)
     if row is None:
         raise AppError("NOT_FOUND")
-    alert, _cname = row
+    alert, _cname, _assigned_email = row
     scans = FraudAdminRepository.list_scans_for_alert(db, alert=alert)
     hashes = {sc.device_id_hash for sc in scans if sc.device_id_hash}
     blocked_set = FraudAdminRepository.get_blocked_hashes_in(db, hashes=hashes)
@@ -220,7 +233,7 @@ def update_alert_admin(
     row = FraudAdminRepository.get_alert_with_company(db, alert_id=alert_id, for_update=True)
     if row is None:
         raise AppError("NOT_FOUND")
-    alert, cname = row
+    alert, cname, assigned_email = row
 
     if alert.status == AlertStatus.RESOLVED or target_status == AlertStatus.DETECTED:
         raise AppError("ALERT_TRANSITION_INVALID")
@@ -265,7 +278,7 @@ def update_alert_admin(
             reason=clean_reason,
         )
         db.commit()
-        return _serialize_admin_alert(alert, cname)
+        return _serialize_admin_alert(alert, cname, assignee.email)
 
     # Resolve transition (`DETECTED` or `INVESTIGATING` -> `RESOLVED`)
     clean_res_reason = _require_non_empty(
@@ -359,7 +372,7 @@ def update_alert_admin(
         reason=clean_res_reason,
     )
     db.commit()
-    return _serialize_admin_alert(alert, cname)
+    return _serialize_admin_alert(alert, cname, assigned_email)
 
 
 def list_device_blocklist_admin(
@@ -367,13 +380,14 @@ def list_device_blocklist_admin(
     actor: AuthenticatedActor,
     *,
     settings: Settings,
+    q: str | None = None,
     limit: int,
     cursor: str | None,
 ) -> tuple[list[DeviceBlocklistItemResponse], str | None]:
     """List blocked device hashes (`FraudAdmin`, §9.14)."""
-    filters = {"scope": "device_blocklist"}
+    filters = {"scope": "device_blocklist", "q": q or ""}
     decoded = decode_string_cursor(settings, cursor=cursor, filters=filters) if cursor else None
-    rows = FraudAdminRepository.list_device_blocklist(db, limit=limit, cursor=decoded)
+    rows = FraudAdminRepository.list_device_blocklist(db, q=q, limit=limit, cursor=decoded)
     record_audit_log(
         db,
         actor_user_id=actor.user_id,
@@ -391,16 +405,18 @@ def list_device_blocklist_admin(
             device_id_hash=r.device_id_hash,
             reason=r.reason,
             alert_id=r.alert_id,
+            brand_name=brand_name,
             created_by=r.created_by,
+            created_by_email=created_email,
             created_at=r.created_at,
         )
-        for r in page
+        for r, brand_name, created_email in page
     ]
     next_cursor = (
         encode_string_cursor(
             settings,
-            sort_value=page[-1].created_at,
-            key_str=page[-1].device_id_hash,
+            sort_value=page[-1][0].created_at,
+            key_str=page[-1][0].device_id_hash,
             filters=filters,
         )
         if has_more and page
@@ -448,14 +464,15 @@ def list_fraud_reports_admin(
     *,
     settings: Settings,
     status: ReportStatus | None,
+    q: str | None = None,
     limit: int,
     cursor: str | None,
 ) -> tuple[list[AdminFraudReportItemResponse], str | None]:
     """List redacted public OTP fraud reports (`ReadAdmin`, §9.16)."""
-    filters = {"status": status.value if status else ""}
+    filters = {"status": status.value if status else "", "q": q or ""}
     decoded = decode_cursor(settings, cursor=cursor, filters=filters) if cursor else None
     rows = FraudAdminRepository.list_fraud_reports(
-        db, status=status, limit=limit, cursor=decoded
+        db, status=status, q=q, limit=limit, cursor=decoded
     )
     record_audit_log(
         db,
@@ -469,12 +486,15 @@ def list_fraud_reports_admin(
 
     has_more = len(rows) > limit
     page = rows[:limit]
-    items = [_serialize_report(r) for r in page]
+    items = [
+        _serialize_report(r, brand_company_id=brand_id, brand_name=brand_name)
+        for r, brand_id, brand_name in page
+    ]
     next_cursor = (
         encode_cursor(
             settings,
-            sort_value=page[-1].created_at,
-            row_id=page[-1].id,
+            sort_value=page[-1][0].created_at,
+            row_id=page[-1][0].id,
             filters=filters,
         )
         if has_more and page
@@ -516,4 +536,7 @@ def resolve_fraud_report_admin(
         reason=clean_reason,
     )
     db.commit()
-    return _serialize_report(report)
+    brand_id, brand_name = FraudAdminRepository.get_report_brand_context(
+        db, qr_unit_id=report.qr_unit_id
+    )
+    return _serialize_report(report, brand_company_id=brand_id, brand_name=brand_name)

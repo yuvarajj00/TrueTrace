@@ -3,27 +3,218 @@
     navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(function () {});
   }
 
+  var HISTORY_KEY = "pe_verify_recent_scans";
+  var MAX_HISTORY = 8;
+
   var toggleCamBtn = document.getElementById("pwa-cam-btn");
+  var toggleCamLabel = document.getElementById("pwa-cam-btn-label");
+  var camControlsEl = document.getElementById("pwa-cam-controls");
+  var flipBtn = document.getElementById("pwa-flip-btn");
+  var torchBtn = document.getElementById("pwa-torch-btn");
+  var photoBtn = document.getElementById("pwa-photo-btn");
+  var photoInput = document.getElementById("pwa-photo-input");
   var videoEl = document.getElementById("pwa-video");
   var hintEl = document.getElementById("pwa-cam-hint");
   var manualForm = document.getElementById("pwa-manual-form");
   var manualInput = document.getElementById("pwa-qr-input");
   var verifyBtn = document.getElementById("pwa-verify-btn");
+  var verifyBtnLabel = document.getElementById("pwa-verify-btn-label");
   var resultWrap = document.getElementById("pwa-result");
+  var historyCard = document.getElementById("pwa-history-card");
+  var historyList = document.getElementById("pwa-history-list");
+  var historyCount = document.getElementById("pwa-history-count");
+  var historyClearBtn = document.getElementById("pwa-history-clear");
 
   var stream = null;
   var rafId = null;
   var canvas = document.createElement("canvas");
+  var scanCanvas = document.createElement("canvas");
   var lastQualityMsgAt = 0;
+  var lastScanAt = 0;
   var decoding = false;
+  var facingMode = "environment";
+  var torchOn = false;
+  var nativeDetector =
+    "BarcodeDetector" in window ? new window.BarcodeDetector({ formats: ["qr_code"] }) : null;
+
+  function setCamLabel(text) {
+    if (toggleCamLabel) {
+      toggleCamLabel.textContent = text;
+    } else if (toggleCamBtn) {
+      toggleCamBtn.textContent = text;
+    }
+  }
+
+  function setVerifyBusy(busy) {
+    if (!verifyBtn) return;
+    verifyBtn.disabled = busy;
+    if (verifyBtnLabel) {
+      verifyBtnLabel.textContent = busy ? "Verifying..." : "Verify QR Code";
+    } else {
+      verifyBtn.textContent = busy ? "Verifying..." : "Verify QR Code";
+    }
+  }
+
+  function loadHistory() {
+    try {
+      var raw = window.localStorage.getItem(HISTORY_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveHistory(items) {
+    try {
+      window.localStorage.setItem(HISTORY_KEY, JSON.stringify(items));
+    } catch (e) {
+      // Ignore storage quota errors
+    }
+  }
+
+  function maskCode(code) {
+    var s = (code || "").trim();
+    if (s.length <= 18) return s;
+    return s.slice(0, 10) + "..." + s.slice(-6);
+  }
+
+  function formatScanTime(iso) {
+    try {
+      var d = new Date(iso);
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function badgeLabelForResult(scanResult, label) {
+    if (scanResult === "VERIFIED") return label === "SOLD" ? "Verified (Sold)" : "Authentic";
+    if (scanResult === "VERIFIED_WARNING") return "Warning";
+    if (scanResult === "EXPIRED") return "Expired";
+    if (scanResult === "REVOKED") return "Revoked";
+    return "Invalid";
+  }
+
+  function toneForResult(scanResult) {
+    if (scanResult === "VERIFIED") return "ok";
+    if (scanResult === "INVALID" || scanResult === "REVOKED") return "bad";
+    return "warn";
+  }
+
+  function renderHistory() {
+    if (!historyCard || !historyList || !historyCount) return;
+    var items = loadHistory();
+    if (items.length === 0) {
+      historyCard.classList.add("hidden");
+      historyList.innerHTML = "";
+      return;
+    }
+    historyCard.classList.remove("hidden");
+    historyCount.textContent = items.length + " saved";
+    historyList.innerHTML = "";
+
+    items.forEach(function (entry) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "vf-history-item";
+
+      var main = document.createElement("div");
+      main.className = "vf-history-main";
+
+      var title = document.createElement("div");
+      title.className = "vf-history-title";
+      title.textContent = entry.title || "Product Verification";
+
+      var sub = document.createElement("div");
+      sub.className = "vf-history-sub mono";
+      sub.textContent = maskCode(entry.code) + (entry.scannedAt ? " · " + formatScanTime(entry.scannedAt) : "");
+
+      main.appendChild(title);
+      main.appendChild(sub);
+
+      var badge = document.createElement("span");
+      badge.className = "vf-history-badge " + (entry.tone || "warn");
+      badge.textContent = entry.badgeText || "Checked";
+
+      btn.appendChild(main);
+      btn.appendChild(badge);
+      btn.addEventListener("click", function () {
+        if (manualInput) manualInput.value = entry.code;
+        submitVerify(entry.code);
+      });
+      historyList.appendChild(btn);
+    });
+  }
+
+  function recordHistory(code, data) {
+    if (!code || !data || !data.scan_result) return;
+    var items = loadHistory().filter(function (it) {
+      return it.code !== code;
+    });
+    var title =
+      data.product && data.product.name
+        ? (data.product.brand_name ? data.product.brand_name + " · " : "") + data.product.name
+        : "Unrecognized QR Code";
+    items.unshift({
+      code: code,
+      title: title,
+      scanResult: data.scan_result,
+      tone: toneForResult(data.scan_result),
+      badgeText: badgeLabelForResult(data.scan_result, data.label),
+      scannedAt: new Date().toISOString(),
+    });
+    saveHistory(items.slice(0, MAX_HISTORY));
+    renderHistory();
+  }
+
+  if (historyClearBtn) {
+    historyClearBtn.addEventListener("click", function () {
+      try {
+        window.localStorage.removeItem(HISTORY_KEY);
+      } catch (e) {
+        // Ignore
+      }
+      renderHistory();
+    });
+  }
+
+  function decodeCanvasWithFallback(targetCanvas) {
+    if (window.PeQrDecoder && typeof window.PeQrDecoder.decodeImageData === "function") {
+      var ctx = targetCanvas.getContext("2d", { willReadFrequently: true });
+      if (ctx) {
+        var img = ctx.getImageData(0, 0, targetCanvas.width, targetCanvas.height);
+        return window.PeQrDecoder.decodeImageData(img.data, targetCanvas.width, targetCanvas.height);
+      }
+    }
+    return null;
+  }
+
+  function decodeVideoFrame(video) {
+    if (nativeDetector) {
+      return nativeDetector.detect(video).then(function (codes) {
+        if (codes && codes.length > 0 && codes[0].rawValue) {
+          return codes[0].rawValue.trim();
+        }
+        return null;
+      });
+    }
+    var vw = video.videoWidth || 640;
+    var vh = video.videoHeight || 480;
+    scanCanvas.width = vw;
+    scanCanvas.height = vh;
+    var ctx = scanCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return Promise.resolve(null);
+    ctx.drawImage(video, 0, 0, vw, vh);
+    return Promise.resolve(decodeCanvasWithFallback(scanCanvas));
+  }
 
   function renderResult(data, scannedCode) {
     resultWrap.classList.remove("hidden");
     resultWrap.innerHTML = "";
 
-    var tone = "warn";
-    if (data.scan_result === "VERIFIED") tone = "ok";
-    else if (data.scan_result === "INVALID" || data.scan_result === "REVOKED") tone = "bad";
+    var tone = toneForResult(data.scan_result);
 
     var banner = document.createElement("div");
     banner.className = "vf-banner " + tone;
@@ -82,33 +273,106 @@
       resultWrap.appendChild(card);
     }
 
+    var actions = document.createElement("div");
+    actions.className = "vf-actions";
+
+    if (data.package_notice_url) {
+      var pkgLink = document.createElement("a");
+      pkgLink.className = "vf-btn vf-btn-pri";
+      pkgLink.href = data.package_notice_url;
+      pkgLink.textContent = "Read Logistics Package Notice";
+      actions.appendChild(pkgLink);
+    }
+
     var repLink = document.createElement("a");
     repLink.className = "vf-btn vf-btn-line";
     repLink.href = "/report?code=" + encodeURIComponent(scannedCode || "");
     repLink.textContent = "Report an Issue";
-    resultWrap.appendChild(repLink);
+    actions.appendChild(repLink);
+
+    resultWrap.appendChild(actions);
+    if (typeof resultWrap.scrollIntoView === "function") {
+      resultWrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function extractPackagePath(raw) {
+    var trimmed = (raw || "").trim();
+    var idx = trimmed.indexOf("/p/");
+    if (idx < 0) return null;
+    var tail = trimmed.slice(idx + 3).split("?")[0].split("#")[0].trim();
+    if (!tail) return null;
+    return "/p/" + encodeURIComponent(tail);
+  }
+
+  function normalizeQrInput(raw) {
+    var trimmed = (raw || "").trim();
+    if (!trimmed) return "";
+    var idx = trimmed.indexOf("/v/");
+    if (idx >= 0) {
+      var tail = trimmed.slice(idx + 3).split("?")[0].split("#")[0].trim();
+      if (/^[1-9A-Za-z][0-9A-Za-z]{0,7}\.[0-9A-Za-z]{18,32}\.[0-9A-Za-z]{18,32}$/.test(tail)) {
+        return tail;
+      }
+    }
+    return trimmed;
   }
 
   function submitVerify(qrCode) {
-    if (!qrCode) return;
-    verifyBtn.disabled = true;
+    var pkgPath = extractPackagePath(qrCode);
+    if (pkgPath) {
+      renderResult(
+        {
+          scan_result: "VERIFIED_WARNING",
+          message:
+            "This is a B2B logistics carton or pallet QR code, not an individual consumer product label. Scan the unit QR inside the package.",
+          package_notice_url: pkgPath,
+        },
+        qrCode,
+      );
+      return;
+    }
+
+    var normalized = normalizeQrInput(qrCode);
+    if (!normalized) return;
+    setVerifyBusy(true);
     fetch("/api/v1/verify", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ qr_code: qrCode }),
+      body: JSON.stringify({ qr_code: normalized }),
     })
       .then(function (res) {
-        return res.json();
+        return res.json().then(function (data) {
+          return { ok: res.ok, status: res.status, data: data };
+        });
       })
-      .then(function (data) {
-        verifyBtn.disabled = false;
-        if (data && data.scan_result) {
-          renderResult(data, qrCode);
+      .then(function (resp) {
+        setVerifyBusy(false);
+        if (resp.data && resp.data.scan_result) {
+          renderResult(resp.data, normalized);
+          recordHistory(normalized, resp.data);
+        } else {
+          renderResult(
+            {
+              scan_result: "INVALID",
+              message:
+                (resp.data && (resp.data.detail || resp.data.title)) ||
+                "Verification request failed (HTTP " + resp.status + ").",
+            },
+            normalized,
+          );
         }
       })
       .catch(function () {
-        verifyBtn.disabled = false;
+        setVerifyBusy(false);
+        renderResult(
+          {
+            scan_result: "INVALID",
+            message: "Network error while verifying QR code. Please try again.",
+          },
+          normalized,
+        );
       });
   }
 
@@ -146,8 +410,25 @@
     return Math.min(brightnessOk, sharpness);
   }
 
+  function updateTorchUi(supported) {
+    if (!torchBtn) return;
+    if (!supported) {
+      torchBtn.classList.add("hidden");
+      torchBtn.classList.remove("is-active");
+      torchBtn.setAttribute("aria-pressed", "false");
+      torchBtn.textContent = "Torch Off";
+      torchOn = false;
+      return;
+    }
+    torchBtn.classList.remove("hidden");
+    torchBtn.classList.toggle("is-active", torchOn);
+    torchBtn.setAttribute("aria-pressed", torchOn ? "true" : "false");
+    torchBtn.textContent = torchOn ? "Torch On" : "Torch Off";
+  }
+
   function stopCamera() {
     decoding = false;
+    torchOn = false;
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -159,72 +440,176 @@
       stream = null;
     }
     videoEl.classList.add("hidden");
-    toggleCamBtn.textContent = "Start Camera Scanner";
+    if (camControlsEl) camControlsEl.classList.add("hidden");
+    updateTorchUi(false);
+    setCamLabel("Start Camera Scanner");
+  }
+
+  function startCamera() {
+    if (stream) stopCamera();
+    hintEl.textContent = "Starting camera...";
+    navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: facingMode } })
+      .then(function (mediaStream) {
+        stream = mediaStream;
+        videoEl.srcObject = mediaStream;
+        videoEl.classList.remove("hidden");
+        if (camControlsEl) camControlsEl.classList.remove("hidden");
+
+        var tracks = mediaStream.getVideoTracks();
+        var activeTrack = tracks && tracks[0];
+        var caps =
+          activeTrack && typeof activeTrack.getCapabilities === "function"
+            ? activeTrack.getCapabilities()
+            : null;
+        updateTorchUi(Boolean(caps && caps.torch));
+
+        setCamLabel("Stop Camera");
+        decoding = true;
+        return videoEl.play();
+      })
+      .then(function () {
+        var loop = function () {
+          if (!decoding) return;
+          var nowMs = Date.now();
+          if (videoEl.readyState >= 2 && nowMs - lastScanAt >= 120) {
+            lastScanAt = nowMs;
+            decodeVideoFrame(videoEl)
+              .then(function (decoded) {
+                if (decoded) {
+                  stopCamera();
+                  manualInput.value = decoded;
+                  hintEl.textContent = "QR decoded and verified.";
+                  submitVerify(decoded);
+                  return;
+                }
+                if (nowMs - lastQualityMsgAt > 1500) {
+                  lastQualityMsgAt = nowMs;
+                  var score = computeClientQualityScore(videoEl);
+                  hintEl.textContent =
+                    score < 0.5
+                      ? "Image too blurry. Please hold still and rescan."
+                      : "Point camera at QR code...";
+                }
+                rafId = requestAnimationFrame(loop);
+              })
+              .catch(function () {
+                rafId = requestAnimationFrame(loop);
+              });
+          } else {
+            rafId = requestAnimationFrame(loop);
+          }
+        };
+        rafId = requestAnimationFrame(loop);
+      })
+      .catch(function () {
+        stopCamera();
+        hintEl.textContent = "Camera permission denied. Use Scan QR Photo or paste QR payload below.";
+      });
   }
 
   if (toggleCamBtn) {
-    if (!("BarcodeDetector" in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    var hasCameraApi = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+    var hasDecoder = Boolean(
+      nativeDetector || (window.PeQrDecoder && typeof window.PeQrDecoder.decodeImageData === "function"),
+    );
+    if (!hasCameraApi || !hasDecoder) {
       toggleCamBtn.classList.add("hidden");
-      hintEl.textContent = "Camera auto-detection unavailable on this browser. Paste QR code below.";
+      hintEl.textContent = "Live camera unavailable on this browser. Scan a QR photo or paste code below.";
     } else {
       toggleCamBtn.addEventListener("click", function () {
         if (stream) {
           stopCamera();
           return;
         }
-        hintEl.textContent = "Starting camera...";
-        navigator.mediaDevices
-          .getUserMedia({ video: { facingMode: "environment" } })
-          .then(function (mediaStream) {
-            stream = mediaStream;
-            videoEl.srcObject = mediaStream;
-            videoEl.classList.remove("hidden");
-            toggleCamBtn.textContent = "Stop Camera";
-            decoding = true;
-            return videoEl.play();
-          })
-          .then(function () {
-            var detector = new window.BarcodeDetector({ formats: ["qr_code"] });
-            var loop = function () {
-              if (!decoding) return;
-              if (videoEl.readyState >= 2) {
-                detector
-                  .detect(videoEl)
-                  .then(function (codes) {
-                    if (codes && codes.length > 0 && codes[0].rawValue) {
-                      var val = codes[0].rawValue.trim();
-                      stopCamera();
-                      manualInput.value = val;
-                      hintEl.textContent = "QR decoded and verified.";
-                      submitVerify(val);
-                      return;
-                    }
-                    var nowMs = Date.now();
-                    if (nowMs - lastQualityMsgAt > 1500) {
-                      lastQualityMsgAt = nowMs;
-                      var score = computeClientQualityScore(videoEl);
-                      hintEl.textContent =
-                        score < 0.5
-                          ? "Image too blurry. Please hold still and rescan."
-                          : "QR not detected. Please try again.";
-                    }
-                    rafId = requestAnimationFrame(loop);
-                  })
-                  .catch(function () {
-                    rafId = requestAnimationFrame(loop);
-                  });
-              } else {
-                rafId = requestAnimationFrame(loop);
-              }
-            };
-            rafId = requestAnimationFrame(loop);
-          })
-          .catch(function () {
-            stopCamera();
-            hintEl.textContent = "Camera permission denied. Paste QR payload below.";
-          });
+        startCamera();
       });
     }
+  }
+
+  if (flipBtn) {
+    flipBtn.addEventListener("click", function () {
+      facingMode = facingMode === "environment" ? "user" : "environment";
+      startCamera();
+    });
+  }
+
+  if (torchBtn) {
+    torchBtn.addEventListener("click", function () {
+      if (!stream) return;
+      var tracks = stream.getVideoTracks();
+      var track = tracks && tracks[0];
+      if (!track || typeof track.applyConstraints !== "function") return;
+      var nextTorch = !torchOn;
+      track
+        .applyConstraints({ advanced: [{ torch: nextTorch }] })
+        .then(function () {
+          torchOn = nextTorch;
+          updateTorchUi(true);
+        })
+        .catch(function () {
+          updateTorchUi(false);
+        });
+    });
+  }
+
+  if (photoBtn && photoInput) {
+    photoBtn.addEventListener("click", function () {
+      photoInput.click();
+    });
+    photoInput.addEventListener("change", function () {
+      var file = photoInput.files && photoInput.files[0];
+      photoInput.value = "";
+      if (!file) return;
+      hintEl.textContent = "Decoding photo locally...";
+      var objUrl = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        URL.revokeObjectURL(objUrl);
+        var maxSide = 1400;
+        var nw = img.naturalWidth || 1;
+        var nh = img.naturalHeight || 1;
+        var scale = Math.min(1, maxSide / Math.max(nw, nh));
+        var tw = Math.max(1, Math.round(nw * scale));
+        var th = Math.max(1, Math.round(nh * scale));
+        scanCanvas.width = tw;
+        scanCanvas.height = th;
+        var ctx = scanCanvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) {
+          hintEl.textContent = "Could not read photo.";
+          return;
+        }
+        // Fill opaque white background so transparent-background QR PNGs retain clean quiet zones
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, tw, th);
+        ctx.drawImage(img, 0, 0, tw, th);
+        var promise = nativeDetector
+          ? nativeDetector.detect(scanCanvas).then(function (codes) {
+              return codes && codes.length > 0 && codes[0].rawValue
+                ? codes[0].rawValue.trim()
+                : decodeCanvasWithFallback(scanCanvas);
+            })
+          : Promise.resolve(decodeCanvasWithFallback(scanCanvas));
+        promise
+          .then(function (decoded) {
+            if (decoded) {
+              manualInput.value = decoded;
+              hintEl.textContent = "QR decoded and verified.";
+              submitVerify(decoded);
+            } else {
+              hintEl.textContent = "No QR code detected in photo. Try a clearer shot or paste URL.";
+            }
+          })
+          .catch(function () {
+            hintEl.textContent = "Could not decode photo. Paste QR URL below.";
+          });
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(objUrl);
+        hintEl.textContent = "Unable to load selected photo.";
+      };
+      img.src = objUrl;
+    });
   }
 
   if (manualForm) {
@@ -233,4 +618,6 @@
       submitVerify(manualInput.value.trim());
     });
   }
+
+  renderHistory();
 })();

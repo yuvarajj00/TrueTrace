@@ -2,7 +2,10 @@
 
 {% block head_extra %}
   <link rel="manifest" href="/app/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/verify/icon-192.png">
   <meta name="theme-color" content="#0f4f43">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 {% endblock %}
 
 {% block content %}
@@ -12,39 +15,104 @@
   </p>
 
   <div class="vf-card">
-    <div class="vf-card-head">Camera &amp; Direct Scan</div>
+    <div class="vf-card-head vf-card-head-row">
+      <span>Camera &amp; Direct Scan</span>
+      <span class="vf-ondevice-pill">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <polyline points="9 12 11 14 15 10"/>
+        </svg>
+        On-device
+      </span>
+    </div>
     <div class="vf-card-body">
       <video id="pwa-video" class="vf-video hidden" muted playsinline></video>
-      <div class="vf-actions vf-cam-actions">
-        <button id="pwa-cam-btn" type="button" class="vf-btn vf-btn-pri">
-          Start Camera Scanner
+      <div id="pwa-cam-controls" class="vf-cam-controls hidden">
+        <button id="pwa-flip-btn" type="button" class="vf-pill-btn">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M23 4v6h-6"/>
+            <path d="M1 20v-6h6"/>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+          </svg>
+          Flip Camera
+        </button>
+        <button id="pwa-torch-btn" type="button" class="vf-pill-btn hidden" aria-pressed="false">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+          Torch Off
         </button>
       </div>
-      <div id="pwa-cam-hint" class="vf-muted vf-mb-sm">
-        Point camera steadily at the ProductEnsure QR label.
+
+      <div class="vf-actions vf-cam-actions">
+        <button id="pwa-cam-btn" type="button" class="vf-btn vf-btn-pri">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+            <circle cx="12" cy="13" r="4"/>
+          </svg>
+          <span id="pwa-cam-btn-label">Start Camera Scanner</span>
+        </button>
+        <button id="pwa-photo-btn" type="button" class="vf-btn vf-btn-line">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+            <circle cx="8.5" cy="8.5" r="1.5"/>
+            <polyline points="21 15 16 10 5 21"/>
+          </svg>
+          Scan QR Photo
+        </button>
+        <input id="pwa-photo-input" type="file" accept="image/*" capture="environment" class="hidden">
       </div>
+      <div id="pwa-cam-hint" class="vf-muted vf-mb-sm">
+        Point camera steadily at the ProductEnsure QR label or upload a photo.
+      </div>
+
+      <div class="vf-divider"></div>
 
       <form id="pwa-manual-form">
         <div class="vf-field">
           <label for="pwa-qr-input">Or Paste QR URL / Compact Code</label>
-          <input
-            id="pwa-qr-input"
-            type="text"
-            maxlength="200"
-            required
-            placeholder="https://verify.productensure.com/v/1.token.sig or 1.token.sig"
-          >
+          <div class="vf-input-wrap">
+            <svg class="vf-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1"/>
+              <rect x="14" y="3" width="7" height="7" rx="1"/>
+              <rect x="3" y="14" width="7" height="7" rx="1"/>
+              <path d="M14 14h3v3h-3zM19 14h2v2h-2zM14 19h2v2h-2zM18 18h3v3h-3z"/>
+            </svg>
+            <input
+              id="pwa-qr-input"
+              type="text"
+              maxlength="200"
+              required
+              placeholder="https://portal.productensure.com/v/..."
+            >
+          </div>
         </div>
         <button id="pwa-verify-btn" type="submit" class="vf-btn vf-btn-line">
-          Verify QR Code
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <polyline points="9 12 11 14 15 10"/>
+          </svg>
+          <span id="pwa-verify-btn-label">Verify QR Code</span>
         </button>
       </form>
     </div>
   </div>
 
-  <div id="pwa-result" class="hidden"></div>
+  <div id="pwa-result" class="hidden" aria-live="polite"></div>
+
+  <div id="pwa-history-card" class="vf-card hidden">
+    <div class="vf-card-head vf-card-head-row">
+      <span>Recent Local Scans</span>
+      <div class="vf-history-meta-actions">
+        <span id="pwa-history-count" class="vf-history-count"></span>
+        <button id="pwa-history-clear" type="button" class="vf-link-btn">Clear</button>
+      </div>
+    </div>
+    <div id="pwa-history-list" class="vf-history-list"></div>
+  </div>
 {% endblock %}
 
 {% block scripts %}
+  <script src="/static/verify/zxing-qr.min.js" defer></script>
   <script src="/static/verify/pwa-scanner.js" defer></script>
 {% endblock %}

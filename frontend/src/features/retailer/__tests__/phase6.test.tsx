@@ -239,7 +239,7 @@ describe("Phase 6 Retailer POS Scan-to-Sell, Sales History & Mobile Drawer", () 
       if (url.endsWith("/api/v1/me")) {
         return jsonResponse(RETAILER_ME);
       }
-      if (url.startsWith("/api/v1/sales")) {
+      if (new URL(url, "http://localhost").pathname === "/api/v1/sales") {
         requestedUrls.push(url);
         if (url.includes("from=2026-12-07")) {
           return jsonResponse({ items: [saleRow1], next_cursor: null });

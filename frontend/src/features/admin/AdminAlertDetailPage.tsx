@@ -14,9 +14,15 @@ import {
   canManageFraudRole,
   shortHash,
 } from "../../lib/fraudDisplay";
-import type { AdminAlertItem, AdminAlertScanItem, AlertDisposition } from "../../lib/types";
+import type {
+  AdminAlertItem,
+  AdminAlertScanItem,
+  AdminStaffAssigneeItem,
+  AlertDisposition,
+} from "../../lib/types";
 import { useAuth } from "../auth/AuthContext";
 import { AdminLayout } from "./AdminLayout";
+import { IdChip, UnitInspectorModal } from "./AdminShared";
 
 export function AdminAlertDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -25,6 +31,7 @@ export function AdminAlertDetailPage() {
 
   const [alert, setAlert] = useState<AdminAlertItem | null>(null);
   const [scans, setScans] = useState<AdminAlertScanItem[]>([]);
+  const [assignees, setAssignees] = useState<AdminStaffAssigneeItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -37,6 +44,7 @@ export function AdminAlertDetailPage() {
   const [resolutionReason, setResolutionReason] = useState("");
   const [selectedDeviceHashes, setSelectedDeviceHashes] = useState<string[]>([]);
   const [submittingResolve, setSubmittingResolve] = useState(false);
+  const [unitModalOpen, setUnitModalOpen] = useState(false);
 
   const loadDetail = useCallback(async () => {
     if (!id) return;
@@ -48,10 +56,14 @@ export function AdminAlertDetailPage() {
       setAssignedTo(alertData.assigned_to ?? me?.user.id ?? "");
 
       if (canManageFraud) {
-        const scanData = await apiRequest<AdminAlertScanItem[]>(
-          `/api/v1/admin/alerts/${id}/scans`,
-        );
+        const [scanData, assigneeData] = await Promise.all([
+          apiRequest<AdminAlertScanItem[]>(`/api/v1/admin/alerts/${id}/scans`),
+          apiRequest<AdminStaffAssigneeItem[]>("/api/v1/admin/staff/assignees").catch(() => []),
+        ]);
         setScans(scanData);
+        if (Array.isArray(assigneeData)) {
+          setAssignees(assigneeData);
+        }
       } else {
         setScans([]);
       }
@@ -89,7 +101,7 @@ export function AdminAlertDetailPage() {
     setErrorMsg(null);
     setSuccessMsg(null);
     if (!assignedTo.trim()) {
-      setErrorMsg("Assignee platform user UUID is required.");
+      setErrorMsg("Assignee platform staff user is required.");
       return;
     }
     if (!investigateReason.trim()) {
@@ -156,12 +168,16 @@ export function AdminAlertDetailPage() {
     }
   }
 
+  const hasCurrentUserInAssignees = Boolean(
+    me?.user.id && assignees.some((a) => a.id === me.user.id),
+  );
+
   return (
     <AdminLayout title="Alert Investigation" crumb="Admin / Fraud Alerts / Detail">
       <div className="page-head">
         <div>
-          <h1>{alert ? ALERT_TYPE_LABELS[alert.alert_type] : "Fraud Alert Detail"}</h1>
-          <p className="muted mono">{id}</p>
+          <h1>{alert ? (ALERT_TYPE_LABELS[alert.alert_type] ?? alert.alert_type) : "Fraud Alert Detail"}</h1>
+          {id && <IdChip id={id} label="Alert" />}
         </div>
         <Link to="/admin/alerts" className="btn btn-line">
           ← Back to Queue
@@ -185,7 +201,7 @@ export function AdminAlertDetailPage() {
         </Card>
       ) : (
         <>
-          <Card>
+          <Card className="mb-16">
             <div className="card-head">
               <h3>Alert Dossier</h3>
               <div className="row-actions">
@@ -204,22 +220,35 @@ export function AdminAlertDetailPage() {
                   <div className="muted" style={{ fontSize: 12 }}>
                     Brand Organization
                   </div>
-                  <div style={{ fontWeight: 600 }}>{alert.company_name}</div>
-                  <div className="muted mono" style={{ fontSize: 11 }}>
-                    {alert.company_id}
+                  <div style={{ fontWeight: 600 }}>
+                    <Link to={`/admin/companies/${alert.company_id}`} className="table-link">
+                      {alert.company_name}
+                    </Link>
+                  </div>
+                  <div style={{ marginTop: 4 }}>
+                    <IdChip id={alert.company_id} />
                   </div>
                 </div>
                 <div>
                   <div className="muted" style={{ fontSize: 12 }}>
                     Target Reference
                   </div>
-                  <div className="mono" style={{ fontSize: 13 }}>
-                    {alert.qr_unit_id
-                      ? `QR Unit: ${alert.qr_unit_id}`
-                      : alert.shipment_id
-                        ? `Shipment: ${alert.shipment_id}`
-                        : "Account / Anomaly Signal"}
-                  </div>
+                  {alert.qr_unit_id ? (
+                    <div className="row-actions" style={{ marginTop: 2 }}>
+                      <IdChip id={alert.qr_unit_id} label="Unit" />
+                      <Button
+                        variant="line"
+                        size="sm"
+                        onClick={() => setUnitModalOpen(true)}
+                      >
+                        Inspect Unit Lifecycle
+                      </Button>
+                    </div>
+                  ) : alert.shipment_id ? (
+                    <IdChip id={alert.shipment_id} label="Shipment" />
+                  ) : (
+                    <span className="muted">Account / Anomaly Signal</span>
+                  )}
                 </div>
                 <div>
                   <div className="muted" style={{ fontSize: 12 }}>
@@ -236,8 +265,8 @@ export function AdminAlertDetailPage() {
                   <div className="muted" style={{ fontSize: 12 }}>
                     Assigned Investigator / Disposition
                   </div>
-                  <div className="mono" style={{ fontSize: 12 }}>
-                    {alert.assigned_to ?? "Unassigned"}
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>
+                    {alert.assigned_to_email ?? alert.assigned_to ?? "Unassigned"}
                   </div>
                   {alert.disposition && (
                     <div style={{ marginTop: 4 }}>
@@ -252,18 +281,7 @@ export function AdminAlertDetailPage() {
               <div className="muted" style={{ fontSize: 12, marginBottom: 4 }}>
                 Automated Rule Evidence
               </div>
-              <pre
-                style={{
-                  background: "var(--surface-2, #f4f6f8)",
-                  padding: 12,
-                  borderRadius: 6,
-                  fontSize: 12,
-                  whiteSpace: "pre-wrap",
-                  margin: 0,
-                }}
-              >
-                {alert.reason}
-              </pre>
+              <pre className="json-pre">{alert.reason}</pre>
 
               {alert.resolution_reason && (
                 <div style={{ marginTop: 12 }}>
@@ -285,10 +303,17 @@ export function AdminAlertDetailPage() {
             </Callout>
           ) : (
             <>
-              <Card flush>
+              <Card flush className="mb-16">
                 <div className="card-head">
-                  <h3>Scan Window Telemetry ({scans.length})</h3>
-                  {alert.status !== "RESOLVED" && disposition === "ATTACK_MANUFACTURED" && (
+                  <div>
+                    <h3>Scan Window Telemetry ({scans.length})</h3>
+                    {alert.status !== "RESOLVED" && (
+                      <span className="sub">
+                        Check devices below to block them when resolving as Manufactured Attack
+                      </span>
+                    )}
+                  </div>
+                  {alert.status !== "RESOLVED" && (
                     <Button variant="line" size="sm" onClick={selectAllUnblockedDevices}>
                       Select Unblocked Devices ({selectedDeviceHashes.length} checked)
                     </Button>
@@ -298,9 +323,7 @@ export function AdminAlertDetailPage() {
                   <table>
                     <thead>
                       <tr>
-                        {alert.status !== "RESOLVED" && disposition === "ATTACK_MANUFACTURED" && (
-                          <th>Block</th>
-                        )}
+                        {alert.status !== "RESOLVED" && <th>Block</th>}
                         <th>Timestamp</th>
                         <th>Source / Result</th>
                         <th>Counted</th>
@@ -319,29 +342,25 @@ export function AdminAlertDetailPage() {
                       ) : (
                         scans.map((sc) => {
                           const dHash = sc.device_id_hash;
-                          const canCheck =
-                            alert.status !== "RESOLVED" &&
-                            disposition === "ATTACK_MANUFACTURED" &&
-                            Boolean(dHash);
+                          const canCheck = alert.status !== "RESOLVED" && Boolean(dHash);
                           const isChecked = Boolean(dHash && selectedDeviceHashes.includes(dHash));
                           return (
                             <tr key={sc.id}>
-                              {alert.status !== "RESOLVED" &&
-                                disposition === "ATTACK_MANUFACTURED" && (
-                                  <td>
-                                    {dHash ? (
-                                      <input
-                                        type="checkbox"
-                                        aria-label={`Block device ${dHash}`}
-                                        checked={isChecked}
-                                        disabled={!canCheck}
-                                        onChange={() => toggleDeviceHash(dHash)}
-                                      />
-                                    ) : (
-                                      "—"
-                                    )}
-                                  </td>
-                                )}
+                              {alert.status !== "RESOLVED" && (
+                                <td>
+                                  {dHash ? (
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`Block device ${dHash}`}
+                                      checked={isChecked}
+                                      disabled={!canCheck}
+                                      onChange={() => toggleDeviceHash(dHash)}
+                                    />
+                                  ) : (
+                                    "—"
+                                  )}
+                                </td>
+                              )}
                               <td style={{ fontSize: 12 }}>
                                 {formatUtcTimestamp(sc.created_at)}
                               </td>
@@ -393,16 +412,39 @@ export function AdminAlertDetailPage() {
                       <form onSubmit={handleStartInvestigating}>
                         <div className="field">
                           <label htmlFor="assigned-to-input">
-                            Assigned Platform Staff UUID <span className="req">*</span>
+                            Assigned Platform Staff <span className="req">*</span>
                           </label>
                           <div className="row-actions">
-                            <input
-                              id="assigned-to-input"
-                              value={assignedTo}
-                              onChange={(e) => setAssignedTo(e.target.value)}
-                              placeholder="Staff user UUID"
-                              required
-                            />
+                            {assignees.length > 0 ? (
+                              <select
+                                id="assigned-to-input"
+                                value={assignedTo}
+                                onChange={(e) => setAssignedTo(e.target.value)}
+                                style={{ flex: 1 }}
+                                required
+                              >
+                                <option value="">Select staff member…</option>
+                                {!hasCurrentUserInAssignees && me?.user.id && (
+                                  <option value={me.user.id}>
+                                    {me.user.email ?? me.user.id} ({me.user.platform_role})
+                                  </option>
+                                )}
+                                {assignees.map((st) => (
+                                  <option key={st.id} value={st.id}>
+                                    {st.email ?? st.id} ({st.platform_role})
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                id="assigned-to-input"
+                                value={assignedTo}
+                                onChange={(e) => setAssignedTo(e.target.value)}
+                                placeholder="Staff user UUID"
+                                style={{ flex: 1 }}
+                                required
+                              />
+                            )}
                             {me?.user.id && (
                               <Button
                                 variant="line"
@@ -500,6 +542,17 @@ export function AdminAlertDetailPage() {
             </>
           )}
         </>
+      )}
+
+      {unitModalOpen && alert?.qr_unit_id && (
+        <UnitInspectorModal
+          unitId={alert.qr_unit_id}
+          companyId={alert.company_id}
+          canRevoke={
+            me?.user.platform_role === "SUPER_ADMIN" || me?.user.platform_role === "PLATFORM_OPS"
+          }
+          onClose={() => setUnitModalOpen(false)}
+        />
       )}
     </AdminLayout>
   );

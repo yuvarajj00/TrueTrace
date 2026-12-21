@@ -16,8 +16,15 @@ export function extractProblemFeedback(
         fields[item.field] = item.message;
       }
     }
+    const firstFieldEntry = Object.entries(fields)[0];
+    const banner =
+      err.message && err.message !== "Request validation failed."
+        ? err.message
+        : firstFieldEntry
+          ? `${firstFieldEntry[0]}: ${firstFieldEntry[1]}`
+          : err.message || fallbackMessage;
     return {
-      banner: err.message || fallbackMessage,
+      banner,
       fields,
     };
   }

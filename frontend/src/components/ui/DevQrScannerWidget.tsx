@@ -1,92 +1,151 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { BrowserQRCodeReader, type IScannerControls } from "@zxing/browser";
 import {
+  BarcodeFormat,
   BinaryBitmap,
+  DecodeHintType,
+  GlobalHistogramBinarizer,
   HybridBinarizer,
   NotFoundException,
   QRCodeReader,
   RGBLuminanceSource,
 } from "@zxing/library";
-import * as pdfjsLib from "pdfjs-dist";
+import qrScannerIcon from "../../assets/icons/QR Scanner.svg";
+import scanAndPayIcon from "../../assets/icons/Scan and Pay.svg";
+import scanIcon from "../../assets/icons/Scan.svg";
+import successfulIcon from "../../assets/icons/Successful.svg";
 import { Button } from "./primitives";
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-  "pdfjs-dist/build/pdf.worker.min.mjs",
-  import.meta.url,
-).toString();
-
-const IS_DEV_SCANNER_ENABLED =
-  (import.meta.env.VITE_APP_ENV as string | undefined)?.trim().toLowerCase() === "dev";
 
 type ScanPhase = "idle" | "scanning" | "success" | "error";
 
-function decodeRegionQr(
-  rgba: Uint8ClampedArray,
+interface BarcodeDetectorLike {
+  detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
+}
+
+type BarcodeDetectorCtor = new (opts?: { formats: string[] }) => BarcodeDetectorLike;
+
+function createQrHints(): Map<DecodeHintType, unknown> {
+  return new Map<DecodeHintType, unknown>([
+    [DecodeHintType.TRY_HARDER, true],
+    [DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.QR_CODE]],
+  ]);
+}
+
+function rgbaToLuminances(rgba: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
+  const total = width * height;
+  const luminances = new Uint8ClampedArray(total);
+  for (let i = 0; i < total; i++) {
+    const idx = i * 4;
+    const a = rgba[idx + 3] ?? 255;
+    let r = rgba[idx] ?? 0;
+    let g = rgba[idx + 1] ?? 0;
+    let b = rgba[idx + 2] ?? 0;
+    if (a < 255) {
+      const invA = 255 - a;
+      r = Math.round((r * a + 255 * invA) / 255);
+      g = Math.round((g * a + 255 * invA) / 255);
+      b = Math.round((b * a + 255 * invA) / 255);
+    }
+    luminances[i] = ((r * 77 + g * 150 + b * 29) >> 8) & 0xff;
+  }
+  return luminances;
+}
+
+function decodeLuminanceCrop(
+  luminances: Uint8ClampedArray,
   imgW: number,
+  imgH: number,
   x: number,
   y: number,
   w: number,
   h: number,
   reader: QRCodeReader,
+  hints: Map<DecodeHintType, unknown>,
 ): string | null {
-  const luminances = new Uint8ClampedArray(w * h);
-  for (let row = 0; row < h; row++) {
-    const srcOffset = ((y + row) * imgW + x) * 4;
-    const dstOffset = row * w;
-    for (let col = 0; col < w; col++) {
-      const idx = srcOffset + col * 4;
-      const r = rgba[idx] ?? 0;
-      const g = rgba[idx + 1] ?? 0;
-      const b = rgba[idx + 2] ?? 0;
-      luminances[dstOffset + col] = ((r * 77 + g * 150 + b * 29) >> 8) & 0xff;
+  if (w < 16 || h < 16) return null;
+  const source = new RGBLuminanceSource(luminances, w, h, imgW, imgH, x, y);
+  try {
+    const hybrid = new BinaryBitmap(new HybridBinarizer(source));
+    return reader.decode(hybrid, hints).getText().trim() || null;
+  } catch (err) {
+    if (!(err instanceof NotFoundException)) {
+      // Fall through to GlobalHistogramBinarizer for low-contrast or anti-aliased renders
     }
   }
-  const source = new RGBLuminanceSource(luminances, w, h);
-  const bitmap = new BinaryBitmap(new HybridBinarizer(source));
   try {
-    return reader.decode(bitmap).getText().trim() || null;
-  } catch (err) {
-    if (err instanceof NotFoundException) return null;
+    const global = new BinaryBitmap(new GlobalHistogramBinarizer(source));
+    return reader.decode(global, hints).getText().trim() || null;
+  } catch {
     return null;
   }
 }
 
-function decodeCanvasMultiQr(canvas: HTMLCanvasElement): string[] {
-  const ctx = canvas.getContext("2d");
+async function decodeCanvasMultiQr(canvas: HTMLCanvasElement): Promise<string[]> {
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return [];
   const { width, height } = canvas;
-  const rgba = ctx.getImageData(0, 0, width, height).data;
-  const reader = new QRCodeReader();
+  if (width === 0 || height === 0) return [];
+
   const found = new Set<string>();
 
-  // Scan overlapping grid tiles so multi-QR sheets (e.g. A4_4x10) and single photos both decode
-  const cols = width > 600 ? 4 : 1;
-  const rows = height > 800 ? 10 : height > 500 ? 4 : 1;
-  if (cols === 1 && rows === 1) {
-    const single = decodeRegionQr(rgba, width, 0, 0, width, height, reader);
-    if (single) found.add(single);
-    return Array.from(found);
-  }
-
-  const cellW = Math.floor(width / cols);
-  const cellH = Math.floor(height / rows);
-  const padX = Math.floor(cellW * 0.15);
-  const padY = Math.floor(cellH * 0.15);
-
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x = Math.max(0, c * cellW - padX);
-      const y = Math.max(0, r * cellH - padY);
-      const w = Math.min(width - x, cellW + padX * 2);
-      const h = Math.min(height - y, cellH + padY * 2);
-      const code = decodeRegionQr(rgba, width, x, y, w, h, reader);
-      if (code) found.add(code);
+  if (typeof window !== "undefined" && "BarcodeDetector" in window) {
+    try {
+      const Detector = (window as unknown as { BarcodeDetector: BarcodeDetectorCtor })
+        .BarcodeDetector;
+      const detector = new Detector({ formats: ["qr_code"] });
+      const detected = await detector.detect(canvas);
+      for (const item of detected) {
+        const val = item.rawValue?.trim();
+        if (val) found.add(val);
+      }
+    } catch {
+      // Native BarcodeDetector unavailable or failed for this canvas; continue with ZXing
     }
   }
-  if (found.size === 0) {
-    const fallback = decodeRegionQr(rgba, width, 0, 0, width, height, reader);
-    if (fallback) found.add(fallback);
+
+  const rgba = ctx.getImageData(0, 0, width, height).data;
+  const luminances = rgbaToLuminances(rgba, width, height);
+  const reader = new QRCodeReader();
+  const hints = createQrHints();
+
+  const fullCode = decodeLuminanceCrop(luminances, width, height, 0, 0, width, height, reader, hints);
+  if (fullCode) found.add(fullCode);
+
+  // Scan overlapping grid tiles for multi-QR sheets (e.g. A4_4x10, A4_2x4) and large photos
+  if (width > 500 || height > 500) {
+    const grids: Array<[number, number]> = [
+      [2, 2],
+      [2, 4],
+      [4, 10],
+    ];
+    for (const [cols, rows] of grids) {
+      const cellW = Math.floor(width / cols);
+      const cellH = Math.floor(height / rows);
+      const padX = Math.floor(cellW * 0.18);
+      const padY = Math.floor(cellH * 0.18);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = Math.max(0, c * cellW - padX);
+          const y = Math.max(0, r * cellH - padY);
+          const w = Math.min(width - x, cellW + padX * 2);
+          const h = Math.min(height - y, cellH + padY * 2);
+          const code = decodeLuminanceCrop(
+            luminances,
+            width,
+            height,
+            x,
+            y,
+            w,
+            h,
+            reader,
+            hints,
+          );
+          if (code) found.add(code);
+        }
+      }
+    }
   }
+
   return Array.from(found);
 }
 
@@ -97,7 +156,24 @@ async function copyText(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Clipboard API may be blocked in non-HTTPS contexts
+    // Clipboard API may be blocked in non-HTTPS contexts; try execCommand fallback
+  }
+  try {
+    if (typeof document !== "undefined") {
+      const el = document.createElement("textarea");
+      el.value = text;
+      el.setAttribute("readonly", "");
+      el.style.position = "fixed";
+      el.style.opacity = "0";
+      el.style.pointerEvents = "none";
+      document.body.appendChild(el);
+      el.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(el);
+      if (ok) return true;
+    }
+  } catch {
+    // Ignore fallback copy failure
   }
   return false;
 }
@@ -109,6 +185,9 @@ export function DevQrScannerWidget() {
   const [cameraActive, setCameraActive] = useState(false);
   const [codes, setCodes] = useState<string[]>([]);
   const [copiedIdx, setCopiedIdx] = useState<number | "all" | null>(null);
+
+  const codesRef = useRef<string[]>([]);
+  codesRef.current = codes;
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
@@ -122,8 +201,15 @@ export function DevQrScannerWidget() {
       return;
     }
 
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setCameraActive(false);
+      setPhase("error");
+      setStatusText("Camera requires HTTPS or localhost. Use Upload Photo or Upload PDF.");
+      return;
+    }
+
     let cancelled = false;
-    const reader = new BrowserQRCodeReader();
+    const reader = new BrowserQRCodeReader(createQrHints());
     setPhase("scanning");
     setStatusText("Camera active — point at a QR code...");
 
@@ -137,15 +223,22 @@ export function DevQrScannerWidget() {
             if (cancelled || !result) return;
             const text = result.getText().trim();
             if (!text) return;
-            setCodes((prev) => {
-              if (prev.includes(text)) return prev;
-              const next = [...prev, text];
-              void copyText(next.join("\n"));
-              return next;
-            });
-            setPhase("success");
-            setStatusText("QR decoded & copied to clipboard.");
-            setCopiedIdx("all");
+            if (!codesRef.current.includes(text)) {
+              const next = [...codesRef.current, text];
+              codesRef.current = next;
+              setCodes(next);
+              void copyText(next.join("\n")).then((copied) => {
+                if (!cancelled) {
+                  setCopiedIdx(copied ? "all" : null);
+                  setPhase("success");
+                  setStatusText(
+                    copied
+                      ? "QR decoded & copied to clipboard."
+                      : "QR decoded (click Copy to copy manually).",
+                  );
+                }
+              });
+            }
           },
         );
         if (cancelled) {
@@ -153,11 +246,12 @@ export function DevQrScannerWidget() {
         } else {
           controlsRef.current = controls;
         }
-      } catch {
+      } catch (err) {
         if (!cancelled) {
           setCameraActive(false);
           setPhase("error");
-          setStatusText("Camera access unavailable or denied.");
+          const detail = err instanceof Error && err.message ? ` (${err.message})` : "";
+          setStatusText(`Camera access unavailable or denied${detail}.`);
         }
       }
     })();
@@ -169,10 +263,6 @@ export function DevQrScannerWidget() {
     };
   }, [cameraActive, open]);
 
-  if (!IS_DEV_SCANNER_ENABLED) {
-    return null;
-  }
-
   async function applyDecoded(found: string[], sourceLabel: string) {
     const unique = Array.from(new Set(found.map((c) => c.trim()).filter(Boolean)));
     if (unique.length === 0) {
@@ -180,7 +270,8 @@ export function DevQrScannerWidget() {
       setStatusText(`No QR codes detected in ${sourceLabel}.`);
       return;
     }
-    const merged = Array.from(new Set([...codes, ...unique]));
+    const merged = Array.from(new Set([...codesRef.current, ...unique]));
+    codesRef.current = merged;
     setCodes(merged);
     const copied = await copyText(merged.join("\n"));
     setPhase("success");
@@ -207,14 +298,24 @@ export function DevQrScannerWidget() {
         img.onerror = () => reject(new Error("Failed to load image"));
         img.src = url;
       });
+      const maxDim = 2400;
+      const scale =
+        Math.max(img.naturalWidth, img.naturalHeight) > maxDim
+          ? maxDim / Math.max(img.naturalWidth, img.naturalHeight)
+          : 1;
       const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      const ctx = canvas.getContext("2d");
-      ctx?.drawImage(img, 0, 0);
-      const found = decodeCanvasMultiQr(canvas);
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (ctx) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      }
+      const found = await decodeCanvasMultiQr(canvas);
       await applyDecoded(found, file.name);
-    } catch {
+    } catch (err) {
+      console.error("QR photo decode failed:", err);
       setPhase("error");
       setStatusText(`Could not read image ${file.name}.`);
     } finally {
@@ -231,28 +332,91 @@ export function DevQrScannerWidget() {
     setPhase("scanning");
     setStatusText(`Loading ${file.name}...`);
 
+    let workerInstance: Worker | null = null;
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const doc = await pdfjsLib.getDocument({ data: bytes }).promise;
-      const allFound: string[] = [];
+      const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      let pdfWorker: InstanceType<typeof pdfjsLib.PDFWorker> | undefined;
 
-      for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
-        setStatusText(`Scanning PDF page ${pageNum} of ${doc.numPages}...`);
-        const page = await doc.getPage(pageNum);
-        const viewport = page.getViewport({ scale: 2.2 });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-          allFound.push(...decodeCanvasMultiQr(canvas));
+      if (typeof Worker !== "undefined") {
+        try {
+          const workerMod = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?worker");
+          const candidate = new workerMod.default();
+          // Verify the module worker loads without MIME/network error before handing it to PDF.js
+          const loaded = await new Promise<boolean>((resolve) => {
+            let settled = false;
+            const timer = setTimeout(() => done(false), 5000);
+            const done = (ok: boolean) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve(ok);
+            };
+            candidate.addEventListener(
+              "message",
+              (ev: MessageEvent<{ action?: string }>) => {
+                if (ev.data?.action === "ready") done(true);
+              },
+            );
+            candidate.addEventListener("error", () => done(false), { once: true });
+            candidate.addEventListener("messageerror", () => done(false), { once: true });
+          });
+          if (loaded) {
+            workerInstance = candidate;
+            pdfWorker = new pdfjsLib.PDFWorker({
+              port: candidate as unknown as null,
+            });
+          } else {
+            candidate.terminate();
+          }
+        } catch {
+          workerInstance?.terminate();
+          workerInstance = null;
+          pdfWorker = undefined;
         }
       }
+
+      if (!pdfWorker) {
+        // Fallback: bundle worker handler directly as JS so no external .mjs fetch is needed
+        await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs");
+      }
+
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const doc = await pdfjsLib.getDocument({
+        data: bytes,
+        ...(pdfWorker ? { worker: pdfWorker } : {}),
+      }).promise;
+      const allFound: string[] = [];
+
+      try {
+        for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
+          setStatusText(`Scanning PDF page ${pageNum} of ${doc.numPages}...`);
+          const page = await doc.getPage(pageNum);
+          const baseViewport = page.getViewport({ scale: 1 });
+          const scale = Math.max(2.2, Math.min(4, 1100 / Math.max(baseViewport.width, 1)));
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+          const ctx = canvas.getContext("2d", { willReadFrequently: true });
+          if (ctx) {
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+            allFound.push(...(await decodeCanvasMultiQr(canvas)));
+          }
+        }
+      } finally {
+        const destroyable = doc as unknown as { destroy?: () => Promise<void> };
+        await destroyable.destroy?.().catch(() => {});
+        pdfWorker?.destroy();
+      }
       await applyDecoded(allFound, file.name);
-    } catch {
+    } catch (err) {
+      console.error("QR PDF decode failed:", err);
       setPhase("error");
       setStatusText(`Could not decode PDF ${file.name}.`);
+    } finally {
+      workerInstance?.terminate();
     }
   }
 
@@ -267,10 +431,10 @@ export function DevQrScannerWidget() {
         <section className="dev-scanner-pop" aria-label="QR Scanner Assistant">
           <header className="dev-scanner-head">
             <div className="dev-scanner-title">
-              <img src="/icons/Scan%20and%20Pay.svg" alt="" className="dev-scanner-icon-sm" />
+              <img src={scanAndPayIcon} alt="" className="dev-scanner-icon-sm" />
               <div>
                 <strong>QR Scanner Helper</strong>
-                <div className="dev-scanner-sub">DEV · Auto-copies URLs</div>
+                <div className="dev-scanner-sub">Camera, Photo &amp; PDF · Auto-copies URLs</div>
               </div>
             </div>
             <button
@@ -321,10 +485,10 @@ export function DevQrScannerWidget() {
 
             <div className={`dev-scanner-status ${phase}`}>
               {phase === "scanning" && (
-                <img src="/icons/Scan.svg" alt="" className="dev-scanner-icon-md" />
+                <img src={scanIcon} alt="" className="dev-scanner-icon-md" />
               )}
               {phase === "success" && (
-                <img src="/icons/Successful.svg" alt="" className="dev-scanner-icon-md" />
+                <img src={successfulIcon} alt="" className="dev-scanner-icon-md" />
               )}
               <span>{statusText}</span>
             </div>
@@ -340,8 +504,9 @@ export function DevQrScannerWidget() {
                       variant="pri"
                       size="sm"
                       onClick={() => {
-                        void copyText(codes.join("\n"));
-                        setCopiedIdx("all");
+                        void copyText(codes.join("\n")).then((ok) => {
+                          if (ok) setCopiedIdx("all");
+                        });
                       }}
                     >
                       {copiedIdx === "all" ? "Copied All" : "Copy All"}
@@ -350,6 +515,7 @@ export function DevQrScannerWidget() {
                       variant="line"
                       size="sm"
                       onClick={() => {
+                        codesRef.current = [];
                         setCodes([]);
                         setPhase("idle");
                         setCopiedIdx(null);
@@ -370,8 +536,9 @@ export function DevQrScannerWidget() {
                         type="button"
                         className="btn btn-line btn-sm"
                         onClick={() => {
-                          void copyText(url);
-                          setCopiedIdx(idx);
+                          void copyText(url).then((ok) => {
+                            if (ok) setCopiedIdx(idx);
+                          });
                         }}
                       >
                         {copiedIdx === idx ? "Copied" : "Copy"}
@@ -391,7 +558,7 @@ export function DevQrScannerWidget() {
         aria-label={open ? "Close QR Scanner" : "Open QR Scanner"}
         onClick={() => setOpen((v) => !v)}
       >
-        <img src="/icons/QR%20Scanner.svg" alt="" />
+        <img src={qrScannerIcon} alt="" />
       </button>
     </div>
   );

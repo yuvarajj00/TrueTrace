@@ -324,9 +324,41 @@ export function InventoryPage() {
       )}
 
       <div className="grid g-3" style={{ marginBottom: 20 }}>
-        <KPICard label="Available Units" value={totalAvailable} accent="green" />
-        <KPICard label="Reserved (In Transit)" value={totalReserved} accent="blue" />
-        <KPICard label="Active Batches" value={summaryRows.length} accent="gold" />
+        <KPICard
+          label="Available Units"
+          value={totalAvailable}
+          accent="green"
+          active={statusFilter === "ACTIVE"}
+          hint={statusFilter === "ACTIVE" ? "All statuses →" : "Filter active →"}
+          onClick={() => {
+            setStatusFilter((prev) => (prev === "ACTIVE" ? "" : "ACTIVE"));
+            document
+              .getElementById("inventory-units-ledger")
+              ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+          }}
+        />
+        <KPICard
+          label="Reserved (In Transit)"
+          value={totalReserved}
+          accent="blue"
+          to={
+            companyType === "RETAILER"
+              ? "/retailer/shipments?status=DISPATCHED"
+              : "/custody/shipments?direction=outgoing&status=DISPATCHED"
+          }
+          hint={companyType === "RETAILER" ? "Shipments →" : "Outgoing →"}
+        />
+        <KPICard
+          label="Active Batches"
+          value={summaryRows.length}
+          accent="gold"
+          onClick={() =>
+            document
+              .getElementById("fefo-batch-summary")
+              ?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+          }
+          hint="FEFO summary ↓"
+        />
       </div>
 
       <Card className="mb-20">
@@ -361,7 +393,7 @@ export function InventoryPage() {
       </Card>
 
       <Card flush className="mb-20">
-        <div className="card-body">
+        <div id="fefo-batch-summary" className="card-body">
           <h3>FEFO Batch Summary (Earliest Expiry First)</h3>
           <p className="muted" style={{ fontSize: 12 }}>
             Ordered by exp_date ASC. Reserved counts units currently dispatched downstream awaiting
@@ -394,7 +426,7 @@ export function InventoryPage() {
       </Card>
 
       <Card flush>
-        <div className="card-body">
+        <div id="inventory-units-ledger" className="card-body">
           <h3>Serialized Inventory Ledger</h3>
         </div>
         <DataTable

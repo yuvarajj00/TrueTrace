@@ -58,6 +58,7 @@ class AdminAlertResponse(BaseModel):
     status: AlertStatus
     disposition: AlertDisposition | None
     assigned_to: uuid.UUID | None
+    assigned_to_email: str | None = None
     resolution_reason: str | None
     detected_at: datetime
     resolved_at: datetime | None
@@ -98,7 +99,9 @@ class DeviceBlocklistItemResponse(BaseModel):
     device_id_hash: str
     reason: str
     alert_id: uuid.UUID
+    brand_name: str | None = None
     created_by: uuid.UUID
+    created_by_email: str | None = None
     created_at: datetime
 
 
@@ -107,6 +110,8 @@ class AdminFraudReportItemResponse(BaseModel):
 
     id: uuid.UUID
     qr_unit_id: uuid.UUID | None
+    brand_company_id: uuid.UUID | None = None
+    brand_name: str | None = None
     reported_code_present: bool
     description: str
     status: ReportStatus

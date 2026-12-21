@@ -40,6 +40,7 @@ from productensure.schemas.packaging import (
     PackageDetailResponse,
     PackageResponse,
     PackageScanAcceptResponse,
+    PackBatchResponse,
 )
 from productensure.services.audit import record_audit_log
 from productensure.services.company_settings import (
@@ -49,7 +50,7 @@ from productensure.services.company_settings import (
 from productensure.services.custody import serialize_shipment
 from productensure.services.partners import assert_brand_link_is_active
 from productensure.services.qr_crypto import (
-    generate_package_qr_token_and_url,
+    derive_package_qr_token_and_url,
     normalize_b2b_package_or_unit_qr_input,
 )
 
@@ -71,11 +72,20 @@ def serialize_package(
     pkg: Package,
     *,
     qr_url: str | None = None,
+    parent_codes: dict[uuid.UUID, str] | None = None,
 ) -> PackageResponse:
-    """Serialize ORM `Package` with resolved product/batch metadata and direct child count."""
+    """Serialize ORM `Package` with product, batch, parent, and child count metadata."""
     product_name: str | None = None
     batch_number: str | None = None
     exp_date = None
+    parent_package_code: str | None = None
+    if pkg.parent_package_id is not None:
+        if parent_codes is not None and pkg.parent_package_id in parent_codes:
+            parent_package_code = parent_codes[pkg.parent_package_id]
+        else:
+            parent_package_code = db.scalar(
+                select(Package.package_code).where(Package.id == pkg.parent_package_id)
+            )
     if pkg.product_id is not None:
         product_name = db.scalar(select(Product.name).where(Product.id == pkg.product_id))
     if pkg.batch_id is not None:
@@ -107,6 +117,7 @@ def serialize_package(
         company_id=pkg.company_id,
         package_type=pkg.package_type,
         parent_package_id=pkg.parent_package_id,
+        parent_package_code=parent_package_code,
         product_id=pkg.product_id,
         product_name=product_name,
         batch_id=pkg.batch_id,
@@ -123,10 +134,41 @@ def serialize_package(
     )
 
 
+def _resolve_or_upgrade_package_qr_url(
+    db: Session,
+    pkg: Package,
+    *,
+    settings: Settings,
+    allow_upgrade: bool,
+) -> str | None:
+    """Reconstruct signed `/p/{kv}.{token}.{sig}` URL, upgrading legacy rows if needed."""
+    try:
+        _, derived_hash, _, derived_url = derive_package_qr_token_and_url(
+            settings, package_id=pkg.id, key_version=pkg.key_version
+        )
+        if pkg.public_token_hash == derived_hash:
+            return derived_url
+    except RuntimeError:
+        pass
+
+    if not allow_upgrade:
+        return None
+
+    _, new_hash, new_kv, new_url = derive_package_qr_token_and_url(
+        settings, package_id=pkg.id
+    )
+    pkg.public_token_hash = new_hash
+    pkg.key_version = new_kv
+    db.commit()
+    db.refresh(pkg)
+    return new_url
+
+
 def list_packages(
     db: Session,
     ctx: TenantContext,
     *,
+    settings: Settings | None = None,
     package_type: PackageType | None = None,
     status: PackageStatus | None = None,
     limit: int = 50,
@@ -143,7 +185,28 @@ def list_packages(
     if status is not None:
         stmt = stmt.where(Package.status == status)
     rows = db.scalars(stmt).all()
-    return [serialize_package(db, pkg) for pkg in rows]
+    parent_ids = {p.parent_package_id for p in rows if p.parent_package_id is not None}
+    parent_codes: dict[uuid.UUID, str] = {}
+    if parent_ids:
+        parent_rows = db.execute(
+            select(Package.id, Package.package_code).where(Package.id.in_(parent_ids))
+        ).all()
+        parent_codes = {pid: code for pid, code in parent_rows}
+    return [
+        serialize_package(
+            db,
+            pkg,
+            qr_url=(
+                _resolve_or_upgrade_package_qr_url(
+                    db, pkg, settings=settings, allow_upgrade=False
+                )
+                if settings is not None
+                else None
+            ),
+            parent_codes=parent_codes,
+        )
+        for pkg in rows
+    ]
 
 
 def get_package_detail(
@@ -151,6 +214,7 @@ def get_package_detail(
     ctx: TenantContext,
     *,
     package_id: uuid.UUID,
+    settings: Settings | None = None,
 ) -> PackageDetailResponse:
     """Return full details for a package held by or belonging to the caller's company."""
     pkg = db.scalar(select(Package).where(Package.id == package_id))
@@ -159,7 +223,12 @@ def get_package_detail(
     ):
         raise AppError("NOT_FOUND")
 
-    base = serialize_package(db, pkg)
+    qr_url = (
+        _resolve_or_upgrade_package_qr_url(db, pkg, settings=settings, allow_upgrade=True)
+        if settings is not None
+        else None
+    )
+    base = serialize_package(db, pkg, qr_url=qr_url)
     child_pkgs = db.scalars(
         select(Package)
         .where(Package.parent_package_id == pkg.id)
@@ -170,7 +239,20 @@ def get_package_detail(
     )
     return PackageDetailResponse(
         **base.model_dump(),
-        children=[serialize_package(db, c) for c in child_pkgs],
+        children=[
+            serialize_package(
+                db,
+                c,
+                qr_url=(
+                    _resolve_or_upgrade_package_qr_url(
+                        db, c, settings=settings, allow_upgrade=False
+                    )
+                    if settings is not None
+                    else None
+                ),
+            )
+            for c in child_pkgs
+        ],
         unit_ids=unit_ids,
     )
 
@@ -262,9 +344,12 @@ def pack_items(
         if product_id is None:
             raise AppError("NOT_FOUND", detail="Batch not found.")
 
-        _, token_hash, kv, qr_url = generate_package_qr_token_and_url(settings)
+        pkg_id = uuid.uuid4()
+        _, token_hash, kv, qr_url = derive_package_qr_token_and_url(
+            settings, package_id=pkg_id
+        )
         pkg = Package(
-            id=uuid.uuid4(),
+            id=pkg_id,
             company_id=brand_company_id,
             package_type=PackageType.INNER_BOX,
             parent_package_id=None,
@@ -344,9 +429,12 @@ def pack_items(
             opt_product_id = next(iter(carton_product_ids))
             opt_batch_id = next(iter(carton_batch_ids))
 
-        _, token_hash, kv, qr_url = generate_package_qr_token_and_url(settings)
+        pkg_id = uuid.uuid4()
+        _, token_hash, kv, qr_url = derive_package_qr_token_and_url(
+            settings, package_id=pkg_id
+        )
         pkg = Package(
-            id=uuid.uuid4(),
+            id=pkg_id,
             company_id=brand_company_id,
             package_type=package_type,
             parent_package_id=None,
@@ -383,6 +471,178 @@ def pack_items(
     db.commit()
     db.refresh(pkg)
     return serialize_package(db, pkg, qr_url=qr_url)
+
+
+def auto_pack_units_into_boxes_and_cartons(
+    db: Session,
+    *,
+    settings: Settings,
+    brand_company_id: uuid.UUID,
+    holder_company_id: uuid.UUID,
+    product_id: uuid.UUID,
+    batch_id: uuid.UUID,
+    unit_ids: list[uuid.UUID],
+    units_per_inner_box: int,
+    inner_boxes_per_master_carton: int | None,
+) -> tuple[list[Package], list[Package]]:
+    """Group homogeneous batch units into INNER_BOX and optional MASTER_CARTON packages."""
+    inner_boxes: list[Package] = []
+    for i in range(0, len(unit_ids), units_per_inner_box):
+        chunk_uids = unit_ids[i : i + units_per_inner_box]
+        box_id = uuid.uuid4()
+        _, token_hash, kv, _ = derive_package_qr_token_and_url(settings, package_id=box_id)
+        box = Package(
+            id=box_id,
+            company_id=brand_company_id,
+            package_type=PackageType.INNER_BOX,
+            parent_package_id=None,
+            product_id=product_id,
+            batch_id=batch_id,
+            public_token_hash=token_hash,
+            key_version=kv,
+            package_code=make_package_code(PackageType.INNER_BOX),
+            status=PackageStatus.PACKED,
+            current_holder_id=holder_company_id,
+            unit_count=len(chunk_uids),
+        )
+        db.add(box)
+        db.flush()
+        units = db.scalars(select(QrUnit).where(QrUnit.id.in_(chunk_uids))).all()
+        for u in units:
+            u.package_id = box.id
+        inner_boxes.append(box)
+
+    master_cartons: list[Package] = []
+    if inner_boxes_per_master_carton and inner_boxes:
+        for i in range(0, len(inner_boxes), inner_boxes_per_master_carton):
+            box_slice = inner_boxes[i : i + inner_boxes_per_master_carton]
+            carton_id = uuid.uuid4()
+            _, token_hash, kv, _ = derive_package_qr_token_and_url(
+                settings, package_id=carton_id
+            )
+            carton = Package(
+                id=carton_id,
+                company_id=brand_company_id,
+                package_type=PackageType.MASTER_CARTON,
+                parent_package_id=None,
+                product_id=product_id,
+                batch_id=batch_id,
+                public_token_hash=token_hash,
+                key_version=kv,
+                package_code=make_package_code(PackageType.MASTER_CARTON),
+                status=PackageStatus.PACKED,
+                current_holder_id=holder_company_id,
+                unit_count=sum(b.unit_count for b in box_slice),
+            )
+            db.add(carton)
+            db.flush()
+            for b in box_slice:
+                b.parent_package_id = carton.id
+            master_cartons.append(carton)
+
+    return inner_boxes, master_cartons
+
+
+def pack_batch_quantity(
+    db: Session,
+    ctx: TenantContext,
+    *,
+    settings: Settings,
+    batch_id: uuid.UUID,
+    total_units: int | None,
+    units_per_inner_box: int,
+    inner_boxes_per_master_carton: int | None,
+) -> PackBatchResponse:
+    """Pack loose unpacked units from a single batch into boxes and optional master cartons."""
+    batch = db.scalar(select(Batch).where(Batch.id == batch_id))
+    if batch is None:
+        raise AppError("NOT_FOUND", detail="Batch not found.")
+    if batch.revoked_at is not None:
+        raise AppError("ALREADY_REVOKED", detail="Cannot pack units from a revoked batch.")
+
+    allowed_statuses = (
+        (UnitStatus.MANUFACTURED,)
+        if ctx.company_type == CompanyType.MANUFACTURER
+        else (UnitStatus.IN_CUSTODY,)
+    )
+    stmt = (
+        select(QrUnit)
+        .where(
+            QrUnit.batch_id == batch_id,
+            QrUnit.current_holder_id == ctx.company_id,
+            QrUnit.status.in_(allowed_statuses),
+            QrUnit.package_id.is_(None),
+            QrUnit.current_shipment_id.is_(None),
+        )
+        .order_by(QrUnit.created_at.asc(), QrUnit.id.asc())
+        .with_for_update()
+    )
+    stmt = stmt.limit(total_units) if total_units is not None else stmt.limit(5000)
+
+    units = list(db.scalars(stmt).all())
+    if not units:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="No loose unpacked units are available in this batch.",
+        )
+    if total_units is not None and len(units) < total_units:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail=f"Only {len(units)} loose unpacked unit(s) available in this batch.",
+        )
+
+    inner_boxes, master_cartons = auto_pack_units_into_boxes_and_cartons(
+        db,
+        settings=settings,
+        brand_company_id=batch.company_id,
+        holder_company_id=ctx.company_id,
+        product_id=batch.product_id,
+        batch_id=batch.id,
+        unit_ids=[u.id for u in units],
+        units_per_inner_box=units_per_inner_box,
+        inner_boxes_per_master_carton=inner_boxes_per_master_carton,
+    )
+
+    record_audit_log(
+        db,
+        actor_type=ActorType.USER,
+        actor_user_id=ctx.user_id,
+        company_id=ctx.company_id,
+        action="PACKAGE_BATCH_PACKED",
+        entity_type="batch",
+        entity_id=batch.id,
+        new_value={
+            "packed_units": len(units),
+            "inner_box_count": len(inner_boxes),
+            "master_carton_count": len(master_cartons),
+        },
+    )
+    db.commit()
+    parent_codes = {c.id: c.package_code for c in master_cartons}
+    return PackBatchResponse(
+        packed_units=len(units),
+        inner_boxes=[
+            serialize_package(
+                db,
+                b,
+                qr_url=_resolve_or_upgrade_package_qr_url(
+                    db, b, settings=settings, allow_upgrade=False
+                ),
+                parent_codes=parent_codes,
+            )
+            for b in inner_boxes
+        ],
+        master_cartons=[
+            serialize_package(
+                db,
+                c,
+                qr_url=_resolve_or_upgrade_package_qr_url(
+                    db, c, settings=settings, allow_upgrade=False
+                ),
+            )
+            for c in master_cartons
+        ],
+    )
 
 
 def unpack_package(
@@ -520,6 +780,14 @@ def dispatch_container(
         brand_company_id = next(iter(unit_brand_ids))
         brand_ids_seen.add(brand_company_id)
 
+        brand_company = (
+            sender
+            if brand_company_id == sender.id
+            else CustodyRepository.get_company(db, ctx, company_id=brand_company_id)
+        )
+        if brand_company is None:
+            raise AppError("NOT_FOUND", detail="Brand company not found.")
+
         if receiver.id == brand_company_id:
             raise AppError("INVALID_RECIPIENT")
         if ctx.company_type != CompanyType.MANUFACTURER:
@@ -599,14 +867,26 @@ def dispatch_container(
                 )
 
         total_container_units += len(all_units)
-        all_shipment_responses.append((shipment, {sender.id: sender, receiver.id: receiver}))
+        all_shipment_responses.append(
+            (
+                shipment,
+                {
+                    brand_company.id: brand_company,
+                    sender.id: sender,
+                    receiver.id: receiver,
+                },
+            )
+        )
 
     container_brand_id = (
         next(iter(brand_ids_seen)) if len(brand_ids_seen) == 1 else ctx.company_id
     )
-    _, token_hash, kv, container_qr_url = generate_package_qr_token_and_url(settings)
+    container_id = uuid.uuid4()
+    _, token_hash, kv, container_qr_url = derive_package_qr_token_and_url(
+        settings, package_id=container_id
+    )
     container = Package(
-        id=uuid.uuid4(),
+        id=container_id,
         company_id=container_brand_id,
         package_type=PackageType.CONTAINER,
         parent_package_id=None,
@@ -764,7 +1044,10 @@ def accept_by_package_qr(
         for p in pkgs_to_accept:
             p.status = target_pkg_status
             p.current_holder_id = ctx.company_id
-            if pkg.package_type == PackageType.CONTAINER and p.parent_package_id == pkg.id:
+            if (
+                shipment.container_package_id is not None
+                and p.parent_package_id == shipment.container_package_id
+            ):
                 p.parent_package_id = None
             sp = db.scalar(
                 select(ShipmentPackage).where(
@@ -833,7 +1116,6 @@ def accept_by_package_qr(
                     )
                 )
                 accepted_units_total += 1
-                shipment.accepted_qty += 1
 
         pending_remaining = int(
             db.scalar(
@@ -848,6 +1130,8 @@ def accept_by_package_qr(
         )
         if pending_remaining == 0:
             shipment.status = ShipmentStatus.RECEIVED
+            shipment.accepted_qty = shipment.expected_qty
+            shipment.missing_qty = 0
             shipment.accepted_at = now
             shipment.accepted_by = ctx.user_id
         accepted_shipment_ids.append(shipment.id)

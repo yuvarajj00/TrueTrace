@@ -17,6 +17,8 @@ from productensure.schemas.packaging import (
     PackageResponse,
     PackageScanAcceptRequest,
     PackageScanAcceptResponse,
+    PackBatchRequest,
+    PackBatchResponse,
     PackRequest,
 )
 from productensure.services.packaging import (
@@ -24,6 +26,7 @@ from productensure.services.packaging import (
     dispatch_container,
     get_package_detail,
     list_packages,
+    pack_batch_quantity,
     pack_items,
     unpack_package,
 )
@@ -46,12 +49,15 @@ B2BOperator = Annotated[
 def list_packages_route(
     ctx: AnyB2BTenant,
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
     package_type: PackageType | None = None,
     status: PackageStatus | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[PackageResponse]:
     """List packages currently held by the caller's company."""
-    return list_packages(db, ctx, package_type=package_type, status=status, limit=limit)
+    return list_packages(
+        db, ctx, settings=settings, package_type=package_type, status=status, limit=limit
+    )
 
 
 @router.get("/{package_id}", response_model=PackageDetailResponse)
@@ -59,9 +65,10 @@ def get_package_detail_route(
     package_id: uuid.UUID,
     ctx: AnyB2BTenant,
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> PackageDetailResponse:
     """Get package metadata, child packages, and contained unit IDs."""
-    return get_package_detail(db, ctx, package_id=package_id)
+    return get_package_detail(db, ctx, package_id=package_id, settings=settings)
 
 
 @router.post("/pack", response_model=PackageResponse, status_code=201)
@@ -78,6 +85,25 @@ def pack_items_route(
         settings=settings,
         package_type=PackageType(body.package_type),
         child_ids=body.child_ids,
+    )
+
+
+@router.post("/pack-batch", response_model=PackBatchResponse, status_code=201)
+def pack_batch_route(
+    body: PackBatchRequest,
+    ctx: B2BOperator,
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> PackBatchResponse:
+    """Pack loose unpacked units from a batch by quantity into boxes and optional master cartons."""
+    return pack_batch_quantity(
+        db,
+        ctx,
+        settings=settings,
+        batch_id=body.batch_id,
+        total_units=body.total_units,
+        units_per_inner_box=body.units_per_inner_box,
+        inner_boxes_per_master_carton=body.inner_boxes_per_master_carton,
     )
 
 
@@ -121,7 +147,7 @@ def download_package_label_pdf_route(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> Response:
     """Render and download a 100x75mm thermal PDF shipping label for a package."""
-    detail = get_package_detail(db, ctx, package_id=package_id)
+    detail = get_package_detail(db, ctx, package_id=package_id, settings=settings)
     pdf_bytes = render_single_package_label_pdf(detail, settings=settings)
     return Response(
         content=pdf_bytes,

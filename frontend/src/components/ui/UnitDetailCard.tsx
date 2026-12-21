@@ -57,8 +57,14 @@ export function UnitDetailCard({
             </Button>
           )}
           {onClose && (
-            <Button variant="line" size="sm" onClick={onClose}>
-              Close
+            <Button
+              variant="line"
+              size="sm"
+              className="btn-close-x"
+              aria-label="Close"
+              onClick={onClose}
+            >
+              ✕
             </Button>
           )}
         </div>

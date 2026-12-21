@@ -24,6 +24,15 @@ class PackRequest(BaseModel):
     child_ids: list[uuid.UUID] = Field(min_length=1, max_length=5000)
 
 
+class PackBatchRequest(BaseModel):
+    """Quick quantity-based pack of loose unpacked units from one batch into boxes/cartons."""
+
+    batch_id: uuid.UUID
+    total_units: int | None = Field(default=None, ge=1, le=5000)
+    units_per_inner_box: int = Field(ge=1, le=5000)
+    inner_boxes_per_master_carton: int | None = Field(default=None, ge=1, le=1000)
+
+
 class PackageResponse(BaseModel):
     """Summary of a hierarchical package."""
 
@@ -31,6 +40,7 @@ class PackageResponse(BaseModel):
     company_id: uuid.UUID
     package_type: PackageType
     parent_package_id: uuid.UUID | None
+    parent_package_code: str | None = None
     product_id: uuid.UUID | None
     product_name: str | None = None
     batch_id: uuid.UUID | None
@@ -44,6 +54,14 @@ class PackageResponse(BaseModel):
     created_at: datetime
     unpacked_at: datetime | None = None
     qr_url: str | None = None
+
+
+class PackBatchResponse(BaseModel):
+    """Result of quantity-based batch packing into inner boxes and optional master cartons."""
+
+    packed_units: int
+    inner_boxes: list[PackageResponse]
+    master_cartons: list[PackageResponse]
 
 
 class PackageDetailResponse(PackageResponse):

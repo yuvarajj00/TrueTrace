@@ -40,6 +40,12 @@ def _apply_verify_headers(response: Response, *, no_store: bool = True) -> None:
         response.headers["Cache-Control"] = "no-store, private"
 
 
+@router.get("/")
+def verify_root_redirect() -> RedirectResponse:
+    """Redirect bare Verify Origin `/` cleanly to the Customer QR Scanner PWA `/app/`."""
+    return RedirectResponse(url="/app/", status_code=307)
+
+
 @router.head("/v/{path:path}")
 def verify_head_route(path: str) -> Response:
     """Return security headers only without cookies, nonces, or DB/Redis writes (§10.2)."""
@@ -83,6 +89,20 @@ def verify_page_route(
     return resp
 
 
+@router.get("/p/{path:path}", response_class=HTMLResponse)
+def package_qr_notice_route(path: str, request: Request) -> Response:
+    """Explain B2B logistics packaging QRs cleanly when opened in a consumer browser."""
+    del path
+    resp = TEMPLATES.TemplateResponse(
+        request=request,
+        name="package_notice.html",
+        context={},
+        status_code=200,
+    )
+    _apply_verify_headers(resp, no_store=False)
+    return resp
+
+
 @router.get("/report", response_class=HTMLResponse)
 def public_report_page(
     request: Request,
@@ -118,6 +138,14 @@ def pwa_redirect() -> RedirectResponse:
     return RedirectResponse(url="/app/", status_code=307)
 
 
+@router.head("/app/")
+def pwa_shell_head() -> Response:
+    """Support HEAD health/PWA checks cleanly without minting cookies."""
+    resp = Response(status_code=200, media_type="text/html; charset=utf-8")
+    _apply_verify_headers(resp, no_store=False)
+    return resp
+
+
 @router.get("/app/", response_class=HTMLResponse)
 def pwa_shell_page(
     request: Request,
@@ -142,12 +170,31 @@ def pwa_shell_page(
     return resp
 
 
+@router.head("/app/manifest.webmanifest")
+def pwa_manifest_head() -> Response:
+    """Support HEAD requests for PWA manifest cleanly."""
+    return Response(status_code=200, media_type="application/manifest+json")
+
+
 @router.get("/app/manifest.webmanifest")
 def pwa_manifest_route() -> FileResponse:
     """Serve PWA web app manifest from Verify Origin."""
     return FileResponse(
         VERIFY_STATIC_DIR / "manifest.webmanifest",
         media_type="application/manifest+json",
+    )
+
+
+@router.head("/app/sw.js")
+def pwa_service_worker_head() -> Response:
+    """Support HEAD requests for PWA service worker cleanly."""
+    return Response(
+        status_code=200,
+        media_type="application/javascript",
+        headers={
+            "Service-Worker-Allowed": "/app/",
+            "Cache-Control": "no-cache",
+        },
     )
 
 

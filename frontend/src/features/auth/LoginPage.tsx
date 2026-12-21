@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Button, Callout, DevOtpBanner, PubShell } from "../../components/ui";
+import { getCustomerVerifyScannerUrl } from "../../config";
 import { apiRequest } from "../../lib/api";
 import { extractProblemFeedback, type FormFeedback } from "../../lib/formErrors";
 import type { LoginResponse, OtpRequestResponse } from "../../lib/types";
@@ -251,6 +252,17 @@ export function LoginPage() {
             </form>
           </div>
         )}
+
+        <div className="mt-16" style={{ textAlign: "center", fontSize: 13 }}>
+          <span className="muted">Are you a consumer? </span>
+          <a
+            href={getCustomerVerifyScannerUrl()}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open Customer QR Scanner ↗
+          </a>
+        </div>
       </div>
     </PubShell>
   );

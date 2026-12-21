@@ -212,11 +212,33 @@ export function TierHomePage() {
       )}
 
       <div className="grid g-3" style={{ marginBottom: 20 }}>
-        <KPICard label="Supply Tier" value={TIER_LABELS[company.type]} accent="gold" />
+        <KPICard
+          label="Supply Tier"
+          value={TIER_LABELS[company.type]}
+          accent="gold"
+          to={
+            company.type === "MANUFACTURER"
+              ? "/manufacturer/partners"
+              : company.type === "RETAILER"
+                ? "/retailer/pos"
+                : "/custody/partners"
+          }
+          hint={company.type === "RETAILER" ? "Open POS →" : "Partners →"}
+        />
         <KPICard
           label="Account Status"
           value={detail?.status ?? company.status}
           accent={company.status === "ACTIVE" ? "green" : "red"}
+          to={company.role === "COMPANY_ADMIN" ? "/settings/team" : undefined}
+          onClick={
+            company.role === "COMPANY_ADMIN"
+              ? undefined
+              : () =>
+                  document
+                    .getElementById("org-profile")
+                    ?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+          }
+          hint={company.role === "COMPANY_ADMIN" ? "Team settings →" : "Org profile ↓"}
         />
         <KPICard
           label={
@@ -232,11 +254,19 @@ export function TierHomePage() {
                 : company.role
           }
           accent="blue"
+          to={
+            company.type === "MANUFACTURER"
+              ? "/manufacturer/stock-360"
+              : company.type === "RETAILER"
+                ? "/retailer/shipments?status=DISPATCHED"
+                : "/custody/shipments?direction=incoming&status=DISPATCHED"
+          }
+          hint={company.type === "MANUFACTURER" ? "Stock 360° →" : "View incoming →"}
         />
       </div>
 
       <Card className="mb-20">
-        <div className="flex-between" style={{ marginBottom: 12 }}>
+        <div id="org-profile" className="flex-between" style={{ marginBottom: 12 }}>
           <h3>Organization Profile</h3>
           <Badge tone={company.status === "ACTIVE" ? "ok" : "bad"} dot>
             {detail?.status ?? company.status}
@@ -284,7 +314,7 @@ export function TierHomePage() {
               <select
                 aria-label="Select batch"
                 className="input"
-                style={{ width: "auto", minWidth: 160, padding: "4px 8px", fontSize: 12 }}
+                style={{ width: "auto", minWidth: "min(160px, 100%)", maxWidth: "100%", padding: "4px 8px", fontSize: 12 }}
                 value={selectedBatchId || (custodyTrack.selected_batch_id ?? "ALL")}
                 disabled={trackLoading}
                 onChange={(e) => {

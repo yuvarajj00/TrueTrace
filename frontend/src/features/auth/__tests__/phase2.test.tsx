@@ -351,7 +351,7 @@ describe("Phase 2 Auth, Dev OTP, Onboarding, Select-Company, and RBAC UI", () =>
     vi.stubGlobal("fetch", fetchMock);
 
     renderWithRoute("/admin");
-    await waitFor(() => expect(screen.getByText("Platform Governance Console")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Platform Operations Console")).toBeTruthy());
     expect(screen.getByText("Audit Logs")).toBeTruthy();
     expect(screen.queryByText("Platform Staff")).toBeNull();
 

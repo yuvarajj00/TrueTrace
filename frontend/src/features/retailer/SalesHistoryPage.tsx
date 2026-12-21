@@ -178,12 +178,26 @@ export function SalesHistoryPage() {
       )}
 
       <div className="grid g-3" style={{ marginBottom: 20 }}>
-        <KPICard label="Sales Loaded" value={rows.length} accent="green" />
-        <KPICard label="Loaded Sales Value" value={formatMoney(loadedValue)} accent="gold" />
+        <KPICard
+          label="Sales Loaded"
+          value={rows.length}
+          accent="green"
+          to={posRoute}
+          hint="Open POS →"
+        />
+        <KPICard
+          label="Loaded Sales Value"
+          value={formatMoney(loadedValue)}
+          accent="gold"
+          to={inventoryRoute}
+          hint={`${inventoryLabel} →`}
+        />
         <KPICard
           label="Latest Sale"
           value={rows[0] ? formatUtcTimestamp(rows[0].sold_at) : "—"}
           accent="blue"
+          onClick={() => void loadSales()}
+          hint="Refresh ↓"
         />
       </div>
 

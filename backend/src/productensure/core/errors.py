@@ -484,9 +484,14 @@ def register_exception_handlers(app: FastAPI) -> None:
             # Never echo rejected raw secrets or QR strings in error messages.
             msg = str(err.get("msg", "Invalid value."))
             sanitized_errors.append({"field": field, "message": msg})
-        app_err = AppError("VALIDATION_FAILED", errors=sanitized_errors)
+        detail_msg = (
+            "; ".join(f"{e['field']}: {e['message']}" for e in sanitized_errors[:3])
+            if sanitized_errors
+            else None
+        )
+        app_err = AppError("VALIDATION_FAILED", detail=detail_msg, errors=sanitized_errors)
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=app_err.to_problem_dict(request.url.path),
             media_type="application/problem+json",
         )
