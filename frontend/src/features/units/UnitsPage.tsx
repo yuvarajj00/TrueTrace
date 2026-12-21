@@ -216,7 +216,7 @@ export function UnitsPage() {
         <h3>Lookup Unit by Scanned QR Code</h3>
         <form onSubmit={handleLookup}>
           <div className="filter-bar" style={{ marginBottom: 0 }}>
-            <div className="field" style={{ flex: 1, minWidth: 260 }}>
+            <div className="field" style={{ flex: 1, minWidth: "min(260px, 100%)" }}>
               <label htmlFor="unit-qr-lookup">
                 QR Verify URL or Compact Payload <span className="req">*</span>
               </label>

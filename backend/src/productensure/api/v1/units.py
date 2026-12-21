@@ -43,6 +43,7 @@ def list_units_route(
     settings: Annotated[Settings, Depends(get_settings)],
     batch_id: uuid.UUID | None = None,
     status: UnitStatus | None = None,
+    unpacked_only: bool = False,
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_LIMIT)] = DEFAULT_PAGE_LIMIT,
 ) -> PageResponse[UnitResponse]:
@@ -53,6 +54,7 @@ def list_units_route(
         settings=settings,
         batch_id=batch_id,
         status=status,
+        unpacked_only=unpacked_only,
         limit=limit,
         cursor=cursor,
     )

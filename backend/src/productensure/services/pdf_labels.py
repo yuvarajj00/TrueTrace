@@ -303,9 +303,13 @@ def render_single_package_label_pdf(detail: Any, *, settings: Any) -> bytes:
     c.setTitle(f"TrueTrace Packaging Label — {detail.package_code}")
     c.setAuthor("TrueTrace")
 
-    qr_payload = detail.qr_url or (
-        f"{settings.public_verify_base_url.rstrip('/')}/p/{detail.package_code}"
-    )
+    if not getattr(detail, "qr_url", None):
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="Signed packaging QR URL is required to render label PDF.",
+        )
+    qr_payload = detail.qr_url
+    del settings
     qr = segno.make(qr_payload, error="M")
     qr_size_pt = 42.0 * mm
     qr_x_pt = 5.0 * mm

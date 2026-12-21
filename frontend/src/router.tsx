@@ -10,6 +10,7 @@ import { ResetPasswordPage } from "./features/auth/ResetPasswordPage";
 import { RetailerOnboardingPage } from "./features/onboarding/RetailerOnboardingPage";
 import { AdminDashboardPage } from "./features/admin/AdminDashboardPage";
 import { AdminCompaniesPage } from "./features/admin/AdminCompaniesPage";
+import { AdminCompanyDetailPage } from "./features/admin/AdminCompanyDetailPage";
 import { AdminCategoriesPage } from "./features/admin/AdminCategoriesPage";
 import { AdminStaffPage } from "./features/admin/AdminStaffPage";
 import { AdminAuditLogsPage } from "./features/admin/AdminAuditLogsPage";
@@ -132,6 +133,14 @@ export function AppRouter() {
         element={
           <RequirePlatformAdmin>
             <AdminCompaniesPage />
+          </RequirePlatformAdmin>
+        }
+      />
+      <Route
+        path="/admin/companies/:id"
+        element={
+          <RequirePlatformAdmin>
+            <AdminCompanyDetailPage />
           </RequirePlatformAdmin>
         }
       />

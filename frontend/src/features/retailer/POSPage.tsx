@@ -213,12 +213,36 @@ export function POSPage() {
       </div>
 
       <div className="grid g-3" style={{ marginBottom: 20 }}>
-        <KPICard label="Session Units Sold" value={sessionSales.length} accent="green" />
-        <KPICard label="Session Billing Value" value={formatMoney(sessionTotal)} accent="gold" />
+        <KPICard
+          label="Session Units Sold"
+          value={sessionSales.length}
+          accent="green"
+          to={salesRoute}
+          hint="Sales history →"
+        />
+        <KPICard
+          label="Session Billing Value"
+          value={formatMoney(sessionTotal)}
+          accent="gold"
+          to={salesRoute}
+          hint="View ledger →"
+        />
         <KPICard
           label="Last Scan Status"
           value={lastStatusLabel}
           accent={posAlert ? "red" : "green"}
+          to={
+            posAlert?.code === "UNIT_NOT_IN_INVENTORY"
+              ? company?.type === "RETAILER"
+                ? "/retailer/shipments?status=DISPATCHED"
+                : "/custody/shipments?direction=incoming&status=DISPATCHED"
+              : inventoryRoute
+          }
+          hint={
+            posAlert?.code === "UNIT_NOT_IN_INVENTORY"
+              ? "Check incoming →"
+              : `${inventoryLabel} →`
+          }
         />
       </div>
 

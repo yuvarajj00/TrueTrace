@@ -141,6 +141,13 @@ export interface OnboardingRetailerResponse {
   session: SessionPayload;
 }
 
+export interface AdminCompanyBrandSummary {
+  link_id: string;
+  brand_company_id: string;
+  brand_name: string;
+  status: PartnerLinkStatus;
+}
+
 export interface AdminCompanyItem {
   id: string;
   name: string;
@@ -154,6 +161,210 @@ export interface AdminCompanyItem {
   created_at: string;
   updated_at: string;
   dev_invite_url?: string | null;
+  member_count?: number;
+  partner_link_count?: number;
+  linked_brands?: AdminCompanyBrandSummary[];
+}
+
+export interface AdminCompanyDetail extends AdminCompanyItem {
+  member_count: number;
+  partner_link_count: number;
+}
+
+export interface AdminCompanyPartnerLinkItem {
+  link_id: string;
+  brand_company_id: string;
+  brand_name: string;
+  partner_company_id: string;
+  partner_name: string;
+  partner_type: CompanyType;
+  partner_city: string | null;
+  partner_state: string | null;
+  partner_country?: string | null;
+  partner_status: CompanyStatus;
+  invited_by_company_id: string | null;
+  invited_by_company_name: string | null;
+  status: PartnerLinkStatus;
+  approved_at: string | null;
+  suspended_at: string | null;
+  suspension_reason: string | null;
+  rejected_at: string | null;
+  rejection_reason: string | null;
+  created_at: string;
+}
+
+export interface AdminCompanyMemberItem {
+  user_id: string;
+  email: string | null;
+  phone: string | null;
+  role: CompanyRole;
+  status: UserStatus;
+  created_at: string;
+}
+
+export interface AdminStaffAssigneeItem {
+  id: string;
+  email: string | null;
+  platform_role: PlatformRole;
+}
+
+export interface AdminUnitDetailItem extends UnitDetailItem {
+  brand_company_id: string;
+  brand_name: string;
+  current_holder_name: string;
+  product_name: string;
+  product_sku: string;
+  batch_number: string;
+}
+
+export interface AdminOverviewResponse {
+  companies: {
+    total: number;
+    active: number;
+    suspended: number;
+    by_tier: Record<string, number>;
+  };
+  partner_links: {
+    active: number;
+    pending_approval: number;
+    suspended: number;
+    rejected: number;
+  };
+  fraud_alerts: {
+    detected: number;
+    investigating: number;
+    open_high_severity: number;
+    resolved: number;
+  };
+  fraud_reports: {
+    open: number;
+    resolved: number;
+  };
+  blocked_devices: number;
+}
+
+export type SupportInviteStatus = "ACTIVE" | "EXPIRED" | "EXHAUSTED" | "REVOKED";
+export type SupportEscalateTarget = "FRAUD_ANALYST" | "PLATFORM_OPS";
+export type SupportEscalateEntityType = "fraud_report" | "fraud_alert" | "company" | "qr_unit";
+
+export interface SupportSummaryResponse {
+  active_partner_invites: number;
+  expired_partner_invites: number;
+  invited_members: number;
+  open_escalations: number;
+}
+
+export interface SupportPartnerInviteItem {
+  id: string;
+  brand_company_id: string;
+  brand_name: string;
+  inviter_company_id: string;
+  inviter_name: string;
+  target_type: CompanyType;
+  invited_email: string | null;
+  invited_phone: string | null;
+  max_uses: number;
+  used_count: number;
+  expires_at: string;
+  revoked_at: string | null;
+  created_at: string;
+  invite_status: SupportInviteStatus;
+}
+
+export interface SupportMemberInviteItem {
+  user_id: string;
+  company_id: string;
+  company_name: string;
+  company_type: CompanyType;
+  role: CompanyRole;
+  email: string | null;
+  phone: string | null;
+  created_at: string;
+}
+
+export interface SupportInvitesResponse {
+  partner_invites: SupportPartnerInviteItem[];
+  member_invites: SupportMemberInviteItem[];
+}
+
+export interface SupportResendPartnerInviteResponse {
+  id: string;
+  brand_company_id: string;
+  brand_name: string;
+  target_type: CompanyType;
+  expires_at: string;
+  dev_invite_url?: string | null;
+}
+
+export interface SupportResendMemberInviteResponse {
+  user_id: string;
+  company_id: string;
+  email: string;
+  dev_invite_url?: string | null;
+}
+
+export interface SupportEscalationItem {
+  id: string;
+  target_team: SupportEscalateTarget;
+  entity_type: SupportEscalateEntityType;
+  entity_id: string;
+  company_id: string | null;
+  company_name: string | null;
+  summary: string;
+  reason: string | null;
+  actor_email: string | null;
+  live_status: "QUEUED" | "IN_REVIEW" | "RESOLVED";
+  assigned_to_email?: string | null;
+  created_at: string;
+}
+
+export interface OpsSummaryResponse {
+  active_categories: number;
+  inactive_categories: number;
+  missing_shipment_items: number;
+  ops_escalations: number;
+  rejected_partner_links: number;
+  pending_partner_links: number;
+  suspended_companies: number;
+}
+
+export interface OpsSuspendedCompanyItem {
+  id: string;
+  name: string;
+  type: CompanyType;
+  gstin: string | null;
+  city: string | null;
+  state: string | null;
+  country?: string | null;
+  updated_at: string;
+  suspension_reason?: string | null;
+}
+
+export interface OpsMissingShipmentItem {
+  shipment_id: string;
+  qr_unit_id: string;
+  brand_company_id: string;
+  brand_name: string;
+  sender_company_id: string;
+  sender_name: string;
+  receiver_company_id: string;
+  receiver_name: string;
+  dispatched_at: string;
+}
+
+export interface OpsActionQueueResponse {
+  rejected_links: AdminCompanyPartnerLinkItem[];
+  suspended_companies: OpsSuspendedCompanyItem[];
+  missing_items: OpsMissingShipmentItem[];
+  ops_escalations: SupportEscalationItem[];
+}
+
+export interface FraudSummaryResponse {
+  by_alert_type: Record<string, number>;
+  open_critical: number;
+  open_high: number;
+  investigating: number;
+  fraud_escalations: number;
 }
 
 export interface AdminStaffItem {
@@ -169,8 +380,10 @@ export interface AdminStaffItem {
 export interface AuditLogItem {
   id: string;
   actor_user_id: string | null;
+  actor_email?: string | null;
   actor_type: string;
   company_id: string | null;
+  company_name?: string | null;
   action: string;
   entity_type: string;
   entity_id: string | null;
@@ -349,6 +562,7 @@ export interface PackageItem {
   company_id: string;
   package_type: PackageType;
   parent_package_id: string | null;
+  parent_package_code?: string | null;
   product_id: string | null;
   product_name?: string | null;
   batch_id: string | null;
@@ -362,6 +576,12 @@ export interface PackageItem {
   created_at: string;
   unpacked_at?: string | null;
   qr_url?: string | null;
+}
+
+export interface PackBatchResponse {
+  packed_units: number;
+  inner_boxes: PackageItem[];
+  master_cartons: PackageItem[];
 }
 
 export interface PackageDetailItem extends PackageItem {
@@ -539,9 +759,10 @@ export type AlertType =
   | "MULTI_DEVICE"
   | "IMPOSSIBLE_TRAVEL"
   | "SCANNED_MISSING_UNIT"
-  | "SCANNED_PRE_RETAIL_UNIT";
+  | "SCANNED_PRE_RETAIL_UNIT"
+  | "UNEXPECTED_UNIT_IN_DELIVERY";
 
-export type AlertSeverity = "LOW" | "MEDIUM" | "HIGH";
+export type AlertSeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 export type AlertConfidence = "LOW" | "MEDIUM" | "HIGH";
 export type AlertStatus = "DETECTED" | "INVESTIGATING" | "RESOLVED";
 export type AlertDisposition = "GENUINE_ISSUE" | "FALSE_POSITIVE" | "ATTACK_MANUFACTURED";
@@ -585,6 +806,7 @@ export interface AdminAlertItem {
   status: AlertStatus;
   disposition: AlertDisposition | null;
   assigned_to: string | null;
+  assigned_to_email?: string | null;
   resolution_reason: string | null;
   detected_at: string;
   resolved_at: string | null;
@@ -610,13 +832,17 @@ export interface DeviceBlocklistItem {
   device_id_hash: string;
   reason: string;
   alert_id: string;
+  brand_name?: string | null;
   created_by: string;
+  created_by_email?: string | null;
   created_at: string;
 }
 
 export interface AdminFraudReportItem {
   id: string;
   qr_unit_id: string | null;
+  brand_company_id?: string | null;
+  brand_name?: string | null;
   reported_code_present: boolean;
   description: string;
   status: ReportStatus;

@@ -1,6 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { Badge, Button, Callout, Card, DataTable, KPICard, type TableColumn } from "../../components/ui";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  DataTable,
+  KPICard,
+  type TableColumn,
+} from "../../components/ui";
 import { apiRequest } from "../../lib/api";
 import { formatUtcTimestamp } from "../../lib/format";
 import { extractProblemFeedback } from "../../lib/formErrors";
@@ -8,27 +16,57 @@ import {
   ALERT_STATUS_TONES,
   ALERT_TYPE_LABELS,
   CONFIDENCE_TONES,
+  DISPOSITION_LABELS,
   SEVERITY_TONES,
   canManageFraudRole,
   shortHash,
 } from "../../lib/fraudDisplay";
-import type { AdminAlertItem, PageResponse } from "../../lib/types";
+import type {
+  AdminAlertItem,
+  AdminCompanyItem,
+  AdminOverviewResponse,
+  PageResponse,
+} from "../../lib/types";
 import { useAuth } from "../auth/AuthContext";
 import { AdminLayout } from "./AdminLayout";
+import { EntityPicker, UnitInspectorModal } from "./AdminShared";
 
 export function AdminAlertsPage() {
   const { me } = useAuth();
+  const [searchParams] = useSearchParams();
   const canManageFraud = canManageFraudRole(me?.user.platform_role);
 
   const [items, setItems] = useState<AdminAlertItem[]>([]);
+  const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
+  const [brandOptions, setBrandOptions] = useState<AdminCompanyItem[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [statusFilter, setStatusFilter] = useState("");
-  const [typeFilter, setTypeFilter] = useState("");
-  const [severityFilter, setSeverityFilter] = useState("");
-  const [companyIdFilter, setCompanyIdFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState(searchParams.get("status") ?? "");
+  const [typeFilter, setTypeFilter] = useState(searchParams.get("alert_type") ?? "");
+  const [severityFilter, setSeverityFilter] = useState(searchParams.get("severity") ?? "");
+  const [companyIdFilter, setCompanyIdFilter] = useState(searchParams.get("company_id") ?? "");
+  const [inspectUnit, setInspectUnit] = useState<{ unitId: string; companyId: string } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      apiRequest<AdminOverviewResponse>("/api/v1/admin/overview").catch(() => null),
+      apiRequest<PageResponse<AdminCompanyItem>>(
+        "/api/v1/admin/companies?type=MANUFACTURER&limit=100",
+      ).catch(() => null),
+    ]).then(([ov, brandsRes]) => {
+      if (!active) return;
+      if (ov && ov.fraud_alerts) setOverview(ov);
+      if (brandsRes && Array.isArray(brandsRes.items)) setBrandOptions(brandsRes.items);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadAlerts = useCallback(
     async (cursor?: string) => {
@@ -60,11 +98,23 @@ export function AdminAlertsPage() {
     void loadAlerts();
   }, [loadAlerts]);
 
-  const detectedCount = items.filter((a) => a.status === "DETECTED").length;
-  const investigatingCount = items.filter((a) => a.status === "INVESTIGATING").length;
-  const highSeverityOpen = items.filter(
-    (a) => a.status !== "RESOLVED" && a.severity === "HIGH",
-  ).length;
+  const brandPickerOptions = useMemo(
+    () =>
+      brandOptions.map((b) => ({
+        id: b.id,
+        label: [b.name, b.city].filter(Boolean).join(" · "),
+      })),
+    [brandOptions],
+  );
+
+  const detectedCount =
+    overview?.fraud_alerts.detected ?? items.filter((a) => a.status === "DETECTED").length;
+  const investigatingCount =
+    overview?.fraud_alerts.investigating ??
+    items.filter((a) => a.status === "INVESTIGATING").length;
+  const highSeverityOpen =
+    overview?.fraud_alerts.open_high_severity ??
+    items.filter((a) => a.status !== "RESOLVED" && a.severity === "HIGH").length;
 
   const columns: TableColumn<AdminAlertItem>[] = [
     {
@@ -72,7 +122,9 @@ export function AdminAlertsPage() {
       header: "Alert & Severity",
       render: (row) => (
         <div>
-          <div style={{ fontWeight: 600 }}>{ALERT_TYPE_LABELS[row.alert_type]}</div>
+          <div style={{ fontWeight: 600 }}>
+            {ALERT_TYPE_LABELS[row.alert_type] ?? row.alert_type}
+          </div>
           <div className="row-actions" style={{ marginTop: 4 }}>
             <Badge tone={SEVERITY_TONES[row.severity]}>{row.severity}</Badge>
             <Badge tone={CONFIDENCE_TONES[row.confidence]}>{row.confidence} conf</Badge>
@@ -85,7 +137,9 @@ export function AdminAlertsPage() {
       header: "Brand",
       render: (row) => (
         <div>
-          <div style={{ fontWeight: 500 }}>{row.company_name}</div>
+          <Link to={`/admin/companies/${row.company_id}`} className="table-link">
+            {row.company_name}
+          </Link>
           <div className="muted mono" style={{ fontSize: 11 }}>
             {shortHash(row.company_id)}
           </div>
@@ -95,27 +149,42 @@ export function AdminAlertsPage() {
     {
       key: "target",
       header: "Unit / Shipment",
-      render: (row) => (
-        <span className="mono" style={{ fontSize: 12 }}>
-          {row.qr_unit_id
-            ? `Unit ${shortHash(row.qr_unit_id)}`
-            : row.shipment_id
-              ? `Ship ${shortHash(row.shipment_id)}`
-              : "—"}
-        </span>
-      ),
+      render: (row) =>
+        row.qr_unit_id ? (
+          <button
+            type="button"
+            className="link-btn mono"
+            style={{ fontSize: 12 }}
+            onClick={() =>
+              setInspectUnit({ unitId: row.qr_unit_id as string, companyId: row.company_id })
+            }
+          >
+            Unit {shortHash(row.qr_unit_id)}
+          </button>
+        ) : row.shipment_id ? (
+          <span className="mono" style={{ fontSize: 12 }}>
+            Ship {shortHash(row.shipment_id)}
+          </span>
+        ) : (
+          "—"
+        ),
     },
     {
       key: "status",
-      header: "Status",
+      header: "Status & Assignee",
       render: (row) => (
         <div>
           <Badge tone={ALERT_STATUS_TONES[row.status]} dot>
             {row.status}
           </Badge>
-          {row.disposition && (
+          {row.assigned_to_email && (
             <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
-              {row.disposition}
+              Assignee: {row.assigned_to_email}
+            </div>
+          )}
+          {row.disposition && (
+            <div className="muted" style={{ fontSize: 11, marginTop: 2 }}>
+              {DISPOSITION_LABELS[row.disposition]}
             </div>
           )}
         </div>
@@ -124,7 +193,9 @@ export function AdminAlertsPage() {
     {
       key: "detected",
       header: "Detected",
-      render: (row) => <span style={{ fontSize: 12 }}>{formatUtcTimestamp(row.detected_at)}</span>,
+      render: (row) => (
+        <span style={{ fontSize: 12 }}>{formatUtcTimestamp(row.detected_at)}</span>
+      ),
     },
     {
       key: "action",
@@ -141,7 +212,7 @@ export function AdminAlertsPage() {
     <AdminLayout title="Fraud Investigation Queue" crumb="Admin / Fraud Alerts">
       <div className="page-head">
         <div>
-          <h1>Fraud Alerts & Investigation Queue</h1>
+          <h1>Fraud Alerts &amp; Investigation Queue</h1>
           <p>
             Automated multi-device cloning, impossible travel, missing, and pre-retail scan signals
             across brands.
@@ -170,18 +241,70 @@ export function AdminAlertsPage() {
       )}
 
       <div className="grid g-3" style={{ marginBottom: 20 }}>
-        <KPICard label="Detected (Loaded)" value={loading ? "…" : detectedCount} accent="gold" />
         <KPICard
-          label="Investigating (Loaded)"
+          label="Detected"
+          value={loading ? "…" : detectedCount}
+          accent="gold"
+          active={statusFilter === "DETECTED"}
+          hint={statusFilter === "DETECTED" ? "Clear filter ×" : "Filter detected →"}
+          onClick={() =>
+            setStatusFilter((prev) => (prev === "DETECTED" ? "" : "DETECTED"))
+          }
+        />
+        <KPICard
+          label="Investigating"
           value={loading ? "…" : investigatingCount}
           accent="blue"
+          active={statusFilter === "INVESTIGATING"}
+          hint={statusFilter === "INVESTIGATING" ? "Clear filter ×" : "Filter active →"}
+          onClick={() =>
+            setStatusFilter((prev) => (prev === "INVESTIGATING" ? "" : "INVESTIGATING"))
+          }
         />
-        <KPICard label="Open High Severity" value={loading ? "…" : highSeverityOpen} accent="red" />
+        <KPICard
+          label="Open High Severity"
+          value={loading ? "…" : highSeverityOpen}
+          accent="red"
+          active={severityFilter === "HIGH" && statusFilter !== "RESOLVED"}
+          hint={
+            severityFilter === "HIGH" && statusFilter !== "RESOLVED"
+              ? "Clear filter ×"
+              : "Filter high →"
+          }
+          onClick={() => {
+            if (severityFilter === "HIGH" && statusFilter !== "RESOLVED") {
+              setSeverityFilter("");
+            } else {
+              setSeverityFilter("HIGH");
+              if (statusFilter === "RESOLVED") setStatusFilter("");
+            }
+          }}
+        />
+      </div>
+
+      <div className="tabs" role="tablist" aria-label="Alert status preset">
+        {[
+          { key: "", label: "All Alerts" },
+          { key: "DETECTED", label: "Detected" },
+          { key: "INVESTIGATING", label: "Investigating" },
+          { key: "RESOLVED", label: "Resolved" },
+        ].map((preset) => (
+          <button
+            key={preset.key || "ALL"}
+            type="button"
+            role="tab"
+            aria-selected={statusFilter === preset.key}
+            className={`tab ${statusFilter === preset.key ? "active" : ""}`}
+            onClick={() => setStatusFilter(preset.key)}
+          >
+            {preset.label}
+          </button>
+        ))}
       </div>
 
       <Card flush>
         <div className="card-body">
-          <div className="filters">
+          <div className="filter-bar">
             <div className="field">
               <label htmlFor="alert-status-filter">Status</label>
               <select
@@ -207,6 +330,7 @@ export function AdminAlertsPage() {
                 <option value="IMPOSSIBLE_TRAVEL">IMPOSSIBLE_TRAVEL</option>
                 <option value="SCANNED_MISSING_UNIT">SCANNED_MISSING_UNIT</option>
                 <option value="SCANNED_PRE_RETAIL_UNIT">SCANNED_PRE_RETAIL_UNIT</option>
+                <option value="UNEXPECTED_UNIT_IN_DELIVERY">UNEXPECTED_UNIT_IN_DELIVERY</option>
               </select>
             </div>
             <div className="field">
@@ -217,18 +341,20 @@ export function AdminAlertsPage() {
                 onChange={(e) => setSeverityFilter(e.target.value)}
               >
                 <option value="">All Severities</option>
+                <option value="CRITICAL">CRITICAL</option>
                 <option value="HIGH">HIGH</option>
                 <option value="MEDIUM">MEDIUM</option>
                 <option value="LOW">LOW</option>
               </select>
             </div>
-            <div className="field">
-              <label htmlFor="alert-company-filter">Company ID</label>
-              <input
+            <div style={{ minWidth: "min(230px, 100%)" }}>
+              <EntityPicker
                 id="alert-company-filter"
-                value={companyIdFilter}
-                onChange={(e) => setCompanyIdFilter(e.target.value)}
-                placeholder="Optional brand UUID"
+                label="Brand"
+                valueId={companyIdFilter}
+                options={brandPickerOptions}
+                onChangeId={setCompanyIdFilter}
+                placeholder="All Brands (or paste UUID)..."
               />
             </div>
             <Button variant="line" size="sm" onClick={() => void loadAlerts()}>
@@ -245,6 +371,15 @@ export function AdminAlertsPage() {
           emptyText={loading ? "Loading alerts..." : "No fraud alerts match these filters."}
         />
       </Card>
+
+      {inspectUnit && (
+        <UnitInspectorModal
+          unitId={inspectUnit.unitId}
+          companyId={inspectUnit.companyId}
+          canRevoke={me?.user.platform_role === "SUPER_ADMIN" || me?.user.platform_role === "PLATFORM_OPS"}
+          onClose={() => setInspectUnit(null)}
+        />
+      )}
     </AdminLayout>
   );
 }

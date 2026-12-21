@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from productensure.core.pagination import DecodedCursor, DecodedStringCursor
 from productensure.models.audit import DeviceBlocklist
 from productensure.models.auth import User
+from productensure.models.catalog import QrUnit
 from productensure.models.enums import AlertStatus, AlertType, ReportStatus, Severity
 from productensure.models.tenancy import Company
 from productensure.models.verification import FraudAlert, FraudReport, ScanEvent
@@ -27,10 +28,11 @@ class FraudAdminRepository:
         severity: Severity | None,
         limit: int,
         cursor: DecodedCursor | None,
-    ) -> list[tuple[FraudAlert, str]]:
+    ) -> list[tuple[FraudAlert, str, str | None]]:
         stmt = (
-            select(FraudAlert, Company.name)
+            select(FraudAlert, Company.name, User.email)
             .join(Company, Company.id == FraudAlert.company_id)
+            .outerjoin(User, User.id == FraudAlert.assigned_to)
         )
         if company_id is not None:
             stmt = stmt.where(FraudAlert.company_id == company_id)
@@ -51,7 +53,7 @@ class FraudAdminRepository:
                 )
             )
         stmt = stmt.order_by(FraudAlert.detected_at.desc(), FraudAlert.id.desc()).limit(limit + 1)
-        return [(r[0], str(r[1])) for r in db.execute(stmt).all()]
+        return [(r[0], str(r[1]), r[2]) for r in db.execute(stmt).all()]
 
     @staticmethod
     def get_alert_with_company(
@@ -59,10 +61,11 @@ class FraudAdminRepository:
         *,
         alert_id: uuid.UUID,
         for_update: bool = False,
-    ) -> tuple[FraudAlert, str] | None:
+    ) -> tuple[FraudAlert, str, str | None] | None:
         stmt = (
-            select(FraudAlert, Company.name)
+            select(FraudAlert, Company.name, User.email)
             .join(Company, Company.id == FraudAlert.company_id)
+            .outerjoin(User, User.id == FraudAlert.assigned_to)
             .where(FraudAlert.id == alert_id)
         )
         if for_update:
@@ -70,7 +73,7 @@ class FraudAdminRepository:
         row = db.execute(stmt).one_or_none()
         if row is None:
             return None
-        return row[0], str(row[1])
+        return row[0], str(row[1]), row[2]
 
     @staticmethod
     def list_scans_for_alert(
@@ -113,10 +116,25 @@ class FraudAdminRepository:
     def list_device_blocklist(
         db: Session,
         *,
+        q: str | None = None,
         limit: int,
         cursor: DecodedStringCursor | None,
-    ) -> list[DeviceBlocklist]:
-        stmt = select(DeviceBlocklist)
+    ) -> list[tuple[DeviceBlocklist, str | None, str | None]]:
+        stmt = (
+            select(DeviceBlocklist, Company.name, User.email)
+            .outerjoin(FraudAlert, FraudAlert.id == DeviceBlocklist.alert_id)
+            .outerjoin(Company, Company.id == FraudAlert.company_id)
+            .outerjoin(User, User.id == DeviceBlocklist.created_by)
+        )
+        if q:
+            pattern = f"%{q.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    DeviceBlocklist.device_id_hash.ilike(pattern),
+                    DeviceBlocklist.reason.ilike(pattern),
+                    Company.name.ilike(pattern),
+                )
+            )
         if cursor is not None:
             stmt = stmt.where(
                 or_(
@@ -130,7 +148,7 @@ class FraudAdminRepository:
         stmt = stmt.order_by(
             DeviceBlocklist.created_at.desc(), DeviceBlocklist.device_id_hash.asc()
         ).limit(limit + 1)
-        return list(db.scalars(stmt).all())
+        return [(r[0], r[1], r[2]) for r in db.execute(stmt).all()]
 
     @staticmethod
     def get_blocked_device(
@@ -149,12 +167,22 @@ class FraudAdminRepository:
         db: Session,
         *,
         status: ReportStatus | None,
+        q: str | None = None,
         limit: int,
         cursor: DecodedCursor | None,
-    ) -> list[FraudReport]:
-        stmt = select(FraudReport)
+    ) -> list[tuple[FraudReport, uuid.UUID | None, str | None]]:
+        stmt = (
+            select(FraudReport, Company.id, Company.name)
+            .outerjoin(QrUnit, QrUnit.id == FraudReport.qr_unit_id)
+            .outerjoin(Company, Company.id == QrUnit.company_id)
+        )
         if status is not None:
             stmt = stmt.where(FraudReport.status == status)
+        if q:
+            pattern = f"%{q.strip()}%"
+            stmt = stmt.where(
+                or_(FraudReport.description.ilike(pattern), Company.name.ilike(pattern))
+            )
         if cursor is not None:
             stmt = stmt.where(
                 or_(
@@ -166,7 +194,22 @@ class FraudAdminRepository:
                 )
             )
         stmt = stmt.order_by(FraudReport.created_at.desc(), FraudReport.id.desc()).limit(limit + 1)
-        return list(db.scalars(stmt).all())
+        return [(r[0], r[1], r[2]) for r in db.execute(stmt).all()]
+
+    @staticmethod
+    def get_report_brand_context(
+        db: Session, *, qr_unit_id: uuid.UUID | None
+    ) -> tuple[uuid.UUID | None, str | None]:
+        if qr_unit_id is None:
+            return None, None
+        row = db.execute(
+            select(Company.id, Company.name)
+            .join(QrUnit, QrUnit.company_id == Company.id)
+            .where(QrUnit.id == qr_unit_id)
+        ).one_or_none()
+        if row is None:
+            return None, None
+        return row[0], str(row[1])
 
     @staticmethod
     def lock_fraud_report(db: Session, *, report_id: uuid.UUID) -> FraudReport | None:

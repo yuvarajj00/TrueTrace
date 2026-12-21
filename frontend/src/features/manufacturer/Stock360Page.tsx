@@ -198,13 +198,33 @@ export function Stock360Page() {
       </Card>
 
       <div className="grid g-4" style={{ marginBottom: 16 }}>
-        <KPICard label="Total Serialized" value={stock?.total_units ?? 0} accent="gold" />
-        <KPICard label="In Transit" value={stock?.in_transit ?? 0} accent="blue" />
-        <KPICard label="At Retailer" value={stock?.at_retailer ?? 0} accent="green" />
+        <KPICard
+          label="Total Serialized"
+          value={stock?.total_units ?? 0}
+          accent="gold"
+          to="/manufacturer/units"
+          hint="All units →"
+        />
+        <KPICard
+          label="In Transit"
+          value={stock?.in_transit ?? 0}
+          accent="blue"
+          to="/manufacturer/shipments?status=DISPATCHED"
+          hint="In transit →"
+        />
+        <KPICard
+          label="At Retailer"
+          value={stock?.at_retailer ?? 0}
+          accent="green"
+          to="/manufacturer/partners"
+          hint="Network →"
+        />
         <KPICard
           label="Missing / Revoked"
           value={`${stock?.missing ?? 0} / ${stock?.revoked ?? 0}`}
           accent="red"
+          to="/manufacturer/alerts"
+          hint="Fraud alerts →"
         />
       </div>
 
@@ -255,19 +275,38 @@ export function Stock360Page() {
 
       <Card className="mb-16">
         <h3>Hierarchical Packaging Breakdown</h3>
-        <div className="kpi-grid" style={{ marginTop: 12 }}>
+        <div className="grid g-5" style={{ marginTop: 12 }}>
           <KPICard
             label="Containers (Trips)"
             value={stock?.packaging_summary?.containers ?? 0}
+            to="/manufacturer/packages?type=CONTAINER"
+            hint="Filter trucks →"
           />
-          <KPICard label="Pallets" value={stock?.packaging_summary?.pallets ?? 0} />
+          <KPICard
+            label="Pallets"
+            value={stock?.packaging_summary?.pallets ?? 0}
+            to="/manufacturer/packages?type=PALLET"
+            hint="Filter pallets →"
+          />
           <KPICard
             label="Master Cartons"
             value={stock?.packaging_summary?.master_cartons ?? 0}
             accent="green"
+            to="/manufacturer/packages?type=MASTER_CARTON"
+            hint="Filter cartons →"
           />
-          <KPICard label="Inner Boxes" value={stock?.packaging_summary?.inner_boxes ?? 0} />
-          <KPICard label="Loose Units" value={stock?.packaging_summary?.loose_units ?? 0} />
+          <KPICard
+            label="Inner Boxes"
+            value={stock?.packaging_summary?.inner_boxes ?? 0}
+            to="/manufacturer/packages?type=INNER_BOX"
+            hint="Filter boxes →"
+          />
+          <KPICard
+            label="Loose Units"
+            value={stock?.packaging_summary?.loose_units ?? 0}
+            to="/manufacturer/units"
+            hint="View units →"
+          />
         </div>
       </Card>
 
@@ -275,7 +314,7 @@ export function Stock360Page() {
         <h3>Trace Individual QR Unit</h3>
         <form onSubmit={handleLookup}>
           <div className="filter-bar" style={{ marginBottom: 0 }}>
-            <div className="field" style={{ flex: 1, minWidth: 260 }}>
+            <div className="field" style={{ flex: 1, minWidth: "min(260px, 100%)" }}>
               <label htmlFor="s360-qr-lookup">QR Verify URL or Compact Payload</label>
               <input
                 id="s360-qr-lookup"

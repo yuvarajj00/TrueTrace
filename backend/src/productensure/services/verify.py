@@ -109,6 +109,7 @@ def _resolve_public_qr_input(
         allowed_bases = (
             settings.public_verify_base_url.strip().rstrip("/").lower(),
             settings.verify_origin.strip().rstrip("/").lower(),
+            "https://verify.productensure.com",
         )
         matched_prefix: str | None = None
         for base in allowed_bases:

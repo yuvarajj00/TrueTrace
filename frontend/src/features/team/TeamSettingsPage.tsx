@@ -228,6 +228,8 @@ export function TeamSettingsPage() {
       render: (row) => (
         <select
           aria-label={`Role for ${row.email ?? row.user_id}`}
+          className="input"
+          style={{ padding: "6px 10px" }}
           value={row.role}
           onChange={(e) => void handleRoleChange(row.user_id, e.target.value as CompanyRole)}
         >
@@ -360,7 +362,7 @@ export function TeamSettingsPage() {
                   alignItems: "center",
                   gap: 8,
                   padding: "8px 12px",
-                  border: "1px solid var(--border, #e2e8f0)",
+                  border: "1px solid var(--ln)",
                   borderRadius: 8,
                 }}
               >
@@ -410,7 +412,7 @@ export function TeamSettingsPage() {
                 alignItems: "center",
                 gap: 8,
                 padding: "8px 12px",
-                border: "1px solid var(--border, #e2e8f0)",
+                border: "1px solid var(--ln)",
                 borderRadius: 8,
               }}
             >

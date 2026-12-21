@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 export type ButtonVariant = "pri" | "gold" | "line" | "danger";
 
@@ -47,21 +48,52 @@ export function KPICard({
   delta,
   deltaDirection = "flat",
   accent,
+  to,
+  onClick,
+  active = false,
+  hint,
 }: {
   label: string;
   value: string | number;
   delta?: string;
   deltaDirection?: "up" | "down" | "flat";
   accent?: "gold" | "red" | "green" | "blue" | "purple";
+  to?: string;
+  onClick?: () => void;
+  active?: boolean;
+  hint?: string;
 }) {
   const accentClass = accent ? `c-${accent}` : "";
-  return (
-    <div className={`card kpi ${accentClass}`.trim()}>
-      <div className="kpi-label">{label}</div>
+  const interactiveClass = to || onClick ? "kpi-interactive" : "";
+  const activeClass = active ? "kpi-active" : "";
+  const cls = `card kpi ${accentClass} ${interactiveClass} ${activeClass}`.trim();
+
+  const inner = (
+    <>
+      <div className="kpi-top">
+        <div className="kpi-label">{label}</div>
+        {hint && <span className="kpi-hint">{hint}</span>}
+      </div>
       <div className="kpi-value">{value}</div>
       {delta && <div className={`kpi-delta ${deltaDirection}`}>{delta}</div>}
-    </div>
+    </>
   );
+
+  if (to) {
+    return (
+      <Link to={to} className={cls}>
+        {inner}
+      </Link>
+    );
+  }
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={cls} aria-pressed={active}>
+        {inner}
+      </button>
+    );
+  }
+  return <div className={cls}>{inner}</div>;
 }
 
 export type BadgeTone = "ok" | "warn" | "bad" | "info" | "neutral" | "gold";

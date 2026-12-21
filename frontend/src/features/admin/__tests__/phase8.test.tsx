@@ -265,7 +265,7 @@ describe("Phase 8 Fraud Engine Investigation Queue, Blocklist, Reports & Brand V
 
     // 2. Direct navigation to /admin/device-blocklist redirects SUPPORT back to /admin
     renderWithRoute("/admin/device-blocklist");
-    expect(await screen.findByText("Platform Governance Console")).toBeTruthy();
+    expect(await screen.findByText("Platform Support Console")).toBeTruthy();
 
     cleanup();
 

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block content %}
+  <div class="vf-banner warn">
+    <p class="vf-banner-msg">
+      This is a <strong>B2B Logistics Packaging QR</strong> (Inner Box, Master Carton, Pallet, or
+      Container Truck), not an individual consumer product QR.
+    </p>
+  </div>
+
+  <div class="vf-card">
+    <div class="vf-card-head">How to Verify or Receive</div>
+    <div class="vf-card-body">
+      <p class="vf-copy-first">
+        <strong>Consumers:</strong> Scan the individual product QR label printed on the item itself
+        using the Customer QR Scanner.
+      </p>
+      <p class="vf-copy-last">
+        <strong>Supply Chain Partners:</strong> Sign in to the ProductEnsure B2B Portal and scan
+        this packaging QR under <em>Accept Shipment</em> to receive custody.
+      </p>
+    </div>
+  </div>
+
+  <div class="vf-actions">
+    <a href="/app/" class="vf-btn vf-btn-pri">Open Customer QR Scanner</a>
+  </div>
+{% endblock %}

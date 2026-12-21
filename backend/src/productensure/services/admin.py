@@ -1,7 +1,7 @@
 """Platform admin company, staff, partner override, and audit-log services (api-spec §9)."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,15 +11,18 @@ from productensure.core.config import Settings
 from productensure.core.errors import AppError
 from productensure.core.pagination import decode_cursor, encode_cursor
 from productensure.core.security import (
+    generate_opaque_token,
     normalize_e164_phone,
     normalize_email,
     normalize_gstin,
+    sha256_hex,
 )
 from productensure.core.tenancy import AuthenticatedActor, invalidate_auth_cache
-from productensure.models.audit import AuditLog, UnitStatusEvent
+from productensure.models.audit import UnitStatusEvent
 from productensure.models.auth import User
 from productensure.models.enums import (
     ActorType,
+    AlertStatus,
     CompanyRole,
     CompanyStatus,
     CompanyType,
@@ -28,14 +31,48 @@ from productensure.models.enums import (
     MissingResolution,
     PartnerLinkStatus,
     PlatformRole,
+    ReportStatus,
     ShipmentItemStatus,
     UnitAction,
     UnitStatus,
     UserStatus,
 )
 from productensure.models.supply_chain import Inventory, InventoryEvent
-from productensure.models.tenancy import Category, Company, CompanyMember, PartnerBrandLink
+from productensure.models.tenancy import (
+    Category,
+    Company,
+    CompanyMember,
+    PartnerBrandLink,
+    PartnerInvite,
+)
+from productensure.models.verification import FraudAlert, FraudReport
 from productensure.repositories.admin_repo import AdminRepository
+from productensure.schemas.admin import (
+    AdminCompanyBrandSummary,
+    AdminCompanyDetail,
+    AdminCompanyItem,
+    AdminCompanyMemberItem,
+    AdminCompanyPartnerLinkItem,
+    AdminOverviewResponse,
+    AdminStaffAssigneeItem,
+    AdminUnitDetailResponse,
+    AuditLogItem,
+    FraudSummaryResponse,
+    OpsActionQueueResponse,
+    OpsMissingShipmentItem,
+    OpsSummaryResponse,
+    OpsSuspendedCompanyItem,
+    SupportEscalateEntityType,
+    SupportEscalateTarget,
+    SupportEscalationItem,
+    SupportInvitesResponse,
+    SupportInviteStatus,
+    SupportMemberInviteItem,
+    SupportPartnerInviteItem,
+    SupportResendMemberInviteResponse,
+    SupportResendPartnerInviteResponse,
+    SupportSummaryResponse,
+)
 from productensure.schemas.catalog import UnitDetailResponse, UnitResponse
 from productensure.schemas.custody import ResolveMissingResponse
 from productensure.services.audit import record_audit_log
@@ -45,7 +82,7 @@ from productensure.services.catalog import (
     serialize_unit,
     serialize_unit_detail,
 )
-from productensure.services.notifications import EmailProvider
+from productensure.services.notifications import EmailProvider, expose_dev_url
 
 
 def _require_reason(reason: str) -> str:
@@ -59,26 +96,77 @@ def _require_reason(reason: str) -> str:
     return clean
 
 
+def _serialize_admin_companies(
+    db: Session, companies: list[Company]
+) -> list[AdminCompanyItem]:
+    company_ids = [c.id for c in companies]
+    member_counts, link_counts, linked_brands = AdminRepository.get_companies_summaries(
+        db, company_ids
+    )
+    out: list[AdminCompanyItem] = []
+    for c in companies:
+        base = AdminCompanyItem.model_validate(c)
+        brands = [
+            AdminCompanyBrandSummary(
+                link_id=b["link_id"],
+                brand_company_id=b["brand_company_id"],
+                brand_name=b["brand_name"],
+                status=b["status"],
+            )
+            for b in linked_brands.get(c.id, [])
+        ]
+        out.append(
+            base.model_copy(
+                update={
+                    "member_count": member_counts.get(c.id, 0),
+                    "partner_link_count": link_counts.get(c.id, 0),
+                    "linked_brands": brands,
+                }
+            )
+        )
+    return out
+
+
+def get_platform_overview_admin(db: Session) -> AdminOverviewResponse:
+    """Fetch platform-wide governance & trust counts for the Admin Dashboard."""
+    raw = AdminRepository.get_platform_overview(db)
+    return AdminOverviewResponse.model_validate(raw)
+
+
 def list_companies_admin(
     db: Session,
     actor: AuthenticatedActor,
     *,
     settings: Settings,
     company_type: CompanyType | None,
+    downstream_only: bool = False,
     status: CompanyStatus | None,
     q: str | None,
+    brand_company_id: uuid.UUID | None = None,
+    link_status: PartnerLinkStatus | None = None,
     limit: int,
     cursor: str | None,
-) -> tuple[list[Company], str | None]:
+) -> tuple[list[AdminCompanyItem], str | None]:
     """List companies with automatic ADMIN_READ auditing (§9.1)."""
     filters = {
         "type": company_type.value if company_type else "",
+        "ds": "1" if downstream_only else "",
         "status": status.value if status else "",
         "q": q or "",
+        "brand": str(brand_company_id) if brand_company_id else "",
+        "lstatus": link_status.value if link_status else "",
     }
     decoded = decode_cursor(settings, cursor=cursor, filters=filters) if cursor else None
     rows = AdminRepository.list_companies(
-        db, company_type=company_type, status=status, q=q, limit=limit, cursor=decoded
+        db,
+        company_type=company_type,
+        downstream_only=downstream_only,
+        status=status,
+        q=q,
+        brand_company_id=brand_company_id,
+        link_status=link_status,
+        limit=limit,
+        cursor=decoded,
     )
     record_audit_log(
         db,
@@ -98,7 +186,7 @@ def list_companies_admin(
         if has_more and items
         else None
     )
-    return items, next_cursor
+    return _serialize_admin_companies(db, items), next_cursor
 
 
 def create_company_admin(
@@ -208,12 +296,12 @@ def get_company_detail_admin(
     actor: AuthenticatedActor,
     *,
     company_id: uuid.UUID,
-) -> tuple[Company, int, int]:
-    """Fetch company summary + member count + brand link count with ADMIN_READ audit (§9.3)."""
+) -> AdminCompanyDetail:
+    """Fetch company summary + member count + brand link summary with ADMIN_READ audit (§9.3)."""
     company = AdminRepository.get_company(db, company_id)
     if company is None:
         raise AppError("NOT_FOUND")
-    member_count, link_count = AdminRepository.count_company_members_and_links(db, company_id)
+    serialized = _serialize_admin_companies(db, [company])[0]
     record_audit_log(
         db,
         actor_user_id=actor.user_id,
@@ -224,7 +312,158 @@ def get_company_detail_admin(
         entity_id=company.id,
     )
     db.commit()
-    return company, member_count, link_count
+    return AdminCompanyDetail(**serialized.model_dump())
+
+
+def list_company_partners_admin(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    settings: Settings,
+    company_id: uuid.UUID,
+    status: PartnerLinkStatus | None,
+    partner_type: CompanyType | None,
+    limit: int,
+    cursor: str | None,
+) -> tuple[list[AdminCompanyPartnerLinkItem], str | None]:
+    """List brand-to-partner links for a company (brand's downstream or partner's brands)."""
+    company = AdminRepository.get_company(db, company_id)
+    if company is None:
+        raise AppError("NOT_FOUND")
+    is_brand = company.type == CompanyType.MANUFACTURER
+    filters = {
+        "cid": str(company_id),
+        "status": status.value if status else "",
+        "ptype": partner_type.value if partner_type else "",
+    }
+    decoded = decode_cursor(settings, cursor=cursor, filters=filters) if cursor else None
+    rows = AdminRepository.list_company_partners(
+        db,
+        company_id=company_id,
+        is_brand=is_brand,
+        status=status,
+        partner_type=partner_type,
+        limit=limit,
+        cursor=decoded,
+    )
+    record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=company.id,
+        action="ADMIN_READ",
+        entity_type="company_partners",
+        entity_id=company.id,
+    )
+    db.commit()
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    items = [
+        AdminCompanyPartnerLinkItem(
+            link_id=link.id,
+            brand_company_id=brand.id,
+            brand_name=brand.name,
+            partner_company_id=partner.id,
+            partner_name=partner.name,
+            partner_type=partner.type,
+            partner_city=partner.city,
+            partner_state=partner.state,
+            partner_country=partner.country,
+            partner_status=partner.status,
+            invited_by_company_id=link.invited_by_company_id,
+            invited_by_company_name=inviter.name if inviter is not None else None,
+            status=link.status,
+            approved_at=link.approved_at,
+            suspended_at=link.suspended_at,
+            suspension_reason=link.suspension_reason,
+            rejected_at=link.rejected_at,
+            rejection_reason=link.rejection_reason,
+            created_at=link.created_at,
+        )
+        for link, brand, partner, inviter in page
+    ]
+    next_cursor = (
+        encode_cursor(
+            settings, sort_value=page[-1][0].created_at, row_id=page[-1][0].id, filters=filters
+        )
+        if has_more and page
+        else None
+    )
+    return items, next_cursor
+
+
+def list_company_members_admin(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    company_id: uuid.UUID,
+) -> list[AdminCompanyMemberItem]:
+    """List existing members belonging to `company_id`."""
+    company = AdminRepository.get_company(db, company_id)
+    if company is None:
+        raise AppError("NOT_FOUND")
+    rows = AdminRepository.list_company_members(db, company_id)
+    record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=company.id,
+        action="ADMIN_READ",
+        entity_type="company_members",
+        entity_id=company.id,
+    )
+    db.commit()
+    return [
+        AdminCompanyMemberItem(
+            user_id=user.id,
+            email=user.email,
+            phone=user.phone,
+            role=member.role,
+            status=user.status,
+            created_at=member.created_at,
+        )
+        for member, user in rows
+    ]
+
+
+def list_staff_assignees_admin(db: Session) -> list[AdminStaffAssigneeItem]:
+    """Return active internal platform staff options for fraud alert assignment."""
+    users = AdminRepository.list_staff_assignees(db)
+    return [AdminStaffAssigneeItem.model_validate(u) for u in users]
+
+
+def get_unit_by_id_admin(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    unit_id: uuid.UUID,
+) -> AdminUnitDetailResponse:
+    """Global admin inspection of any QR unit without requiring company_id upfront."""
+    row = AdminRepository.get_unit_with_context(db, unit_id=unit_id)
+    if row is None:
+        raise AppError("NOT_FOUND")
+    unit, batch, product, brand, holder = row
+    history = AdminRepository.list_unit_history(db, unit_id=unit.id)
+    detail = serialize_unit_detail(unit, batch, history, hide_shipment_id=False)
+    record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=unit.company_id,
+        action="ADMIN_READ",
+        entity_type="qr_unit",
+        entity_id=unit.id,
+    )
+    db.commit()
+    return AdminUnitDetailResponse(
+        **detail.model_dump(),
+        brand_company_id=brand.id,
+        brand_name=brand.name,
+        current_holder_name=holder.name,
+        product_name=product.name,
+        product_sku=product.sku,
+        batch_number=batch.batch_number,
+    )
 
 
 def set_company_status_admin(
@@ -562,16 +801,20 @@ def list_audit_logs_admin(
     company_id: uuid.UUID | None,
     actor_user_id: uuid.UUID | None,
     entity_type: str | None,
+    action: str | None = None,
+    exclude_reads: bool = False,
     dt_from: datetime | None,
     dt_to: datetime | None,
     limit: int,
     cursor: str | None,
-) -> tuple[list[AuditLog], str | None]:
+) -> tuple[list[AuditLogItem], str | None]:
     """List paginated immutable audit log records (§9.18)."""
     filters = {
         "cid": str(company_id) if company_id else "",
         "uid": str(actor_user_id) if actor_user_id else "",
         "et": entity_type or "",
+        "act": action or "",
+        "exr": "1" if exclude_reads else "",
         "from": dt_from.isoformat() if dt_from else "",
         "to": dt_to.isoformat() if dt_to else "",
     }
@@ -581,6 +824,8 @@ def list_audit_logs_admin(
         company_id=company_id,
         actor_user_id=actor_user_id,
         entity_type=entity_type,
+        action=action,
+        exclude_reads=exclude_reads,
         dt_from=dt_from,
         dt_to=dt_to,
         limit=limit,
@@ -596,12 +841,26 @@ def list_audit_logs_admin(
     )
     db.commit()
     has_more = len(rows) > limit
-    items = rows[:limit]
+    page = rows[:limit]
+    actor_emails, company_names = AdminRepository.resolve_audit_context(db, page)
+    items = [
+        AuditLogItem.model_validate(row).model_copy(
+            update={
+                "actor_email": actor_emails.get(row.actor_user_id)
+                if row.actor_user_id is not None
+                else None,
+                "company_name": company_names.get(row.company_id)
+                if row.company_id is not None
+                else None,
+            }
+        )
+        for row in page
+    ]
     next_cursor = (
         encode_cursor(
-            settings, sort_value=items[-1].created_at, row_id=items[-1].id, filters=filters
+            settings, sort_value=page[-1].created_at, row_id=page[-1].id, filters=filters
         )
-        if has_more and items
+        if has_more and page
         else None
     )
     return items, next_cursor
@@ -963,3 +1222,487 @@ def resolve_missing_found_admin(
         resolution=MissingResolution.FOUND,
         unit_status=target_status,
     )
+
+
+def _as_utc(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+
+
+def _classify_partner_invite_status(
+    invite: PartnerInvite, *, now: datetime
+) -> SupportInviteStatus:
+    if invite.revoked_at is not None:
+        return "REVOKED"
+    if invite.used_count >= invite.max_uses:
+        return "EXHAUSTED"
+    if _as_utc(invite.expires_at) <= now:
+        return "EXPIRED"
+    return "ACTIVE"
+
+
+def get_support_summary_admin(db: Session) -> SupportSummaryResponse:
+    """Aggregate real Support Desk counts (invites, member activations, escalations)."""
+    return SupportSummaryResponse.model_validate(AdminRepository.get_support_summary(db))
+
+
+def list_support_invites_admin(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    status_filter: str | None = None,
+    q: str | None = None,
+    limit: int = 25,
+) -> SupportInvitesResponse:
+    """List delegated partner invites and INVITED company members for Support assist."""
+    now = datetime.now(UTC)
+    partner_rows = AdminRepository.list_partner_invites(
+        db, status_filter=status_filter, q=q, limit=limit
+    )
+    member_rows = AdminRepository.list_invited_members(db, q=q, limit=limit)
+    record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=None,
+        action="ADMIN_READ",
+        entity_type="support_invites",
+    )
+    db.commit()
+
+    return SupportInvitesResponse(
+        partner_invites=[
+            SupportPartnerInviteItem(
+                id=inv.id,
+                brand_company_id=inv.brand_company_id,
+                brand_name=bname,
+                inviter_company_id=inv.inviter_company_id,
+                inviter_name=iname,
+                target_type=inv.target_type,
+                invited_email=inv.invited_email,
+                invited_phone=inv.invited_phone,
+                max_uses=inv.max_uses,
+                used_count=inv.used_count,
+                expires_at=inv.expires_at,
+                revoked_at=inv.revoked_at,
+                created_at=inv.created_at,
+                invite_status=_classify_partner_invite_status(inv, now=now),
+            )
+            for inv, bname, iname in partner_rows
+        ],
+        member_invites=[
+            SupportMemberInviteItem(
+                user_id=u.id,
+                company_id=co.id,
+                company_name=co.name,
+                company_type=co.type,
+                role=cm.role,
+                email=u.email,
+                phone=u.phone,
+                created_at=cm.created_at,
+            )
+            for u, cm, co in member_rows
+        ],
+    )
+
+
+def resend_partner_invite_support(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    settings: Settings,
+    email_provider: EmailProvider,
+    invite_id: uuid.UUID,
+    reason: str,
+) -> SupportResendPartnerInviteResponse:
+    """Safely rotate & extend a pending/expired partner onboarding link for Support assist."""
+    clean_reason = _require_reason(reason)
+    row = AdminRepository.get_partner_invite(db, invite_id=invite_id, for_update=True)
+    if row is None:
+        raise AppError("NOT_FOUND")
+    invite, brand_name = row
+
+    if invite.revoked_at is not None:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="Revoked partner invites cannot be resent.",
+            errors=[{"field": "invite_id", "message": "Invite has been revoked."}],
+        )
+    if invite.used_count >= invite.max_uses:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="This partner invite has already been fully redeemed.",
+            errors=[{"field": "invite_id", "message": "Invite usage limit reached."}],
+        )
+
+    now = datetime.now(UTC)
+    prev_expires = _as_utc(invite.expires_at).isoformat()
+    raw_token = generate_opaque_token(24)
+    invite.token_hash = sha256_hex(raw_token)
+    invite.expires_at = now + timedelta(days=7)
+
+    invite_url = f"{settings.public_app_base_url}/onboarding?invite={raw_token}"
+    if invite.invited_email:
+        email_provider.send_invite(email=invite.invited_email, invite_url=invite_url)
+
+    record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=invite.brand_company_id,
+        action="SUPPORT_RESEND_PARTNER_INVITE",
+        entity_type="partner_invite",
+        entity_id=invite.id,
+        previous_value={"expires_at": prev_expires},
+        new_value={"expires_at": invite.expires_at.isoformat()},
+        reason=clean_reason,
+    )
+    db.flush()
+    return SupportResendPartnerInviteResponse(
+        id=invite.id,
+        brand_company_id=invite.brand_company_id,
+        brand_name=brand_name,
+        target_type=invite.target_type,
+        expires_at=invite.expires_at,
+        dev_invite_url=expose_dev_url(settings, email_provider, invite_url),
+    )
+
+
+def resend_member_invite_support(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    settings: Settings,
+    email_provider: EmailProvider,
+    company_id: uuid.UUID,
+    user_id: uuid.UUID,
+    reason: str,
+) -> SupportResendMemberInviteResponse:
+    """Safely re-issue a 7-day activation link strictly for an INVITED company member."""
+    clean_reason = _require_reason(reason)
+    row = AdminRepository.get_company_member_with_user(
+        db, company_id=company_id, user_id=user_id, for_update=True
+    )
+    if row is None:
+        raise AppError("NOT_FOUND")
+    _member, user, _company = row
+
+    if user.status != UserStatus.INVITED:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="Only INVITED accounts can receive a fresh activation link.",
+            errors=[{"field": "user_id", "message": "User is not in INVITED status."}],
+        )
+    if not user.email:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="Invited user has no registered email for activation link delivery.",
+            errors=[{"field": "email", "message": "Member email is required."}],
+        )
+
+    dev_invite_url = issue_invite_link(
+        db,
+        settings=settings,
+        email_provider=email_provider,
+        user_id=user.id,
+        email=user.email,
+    )
+    record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=company_id,
+        action="SUPPORT_RESEND_MEMBER_INVITE",
+        entity_type="user",
+        entity_id=user.id,
+        new_value={"email": user.email},
+        reason=clean_reason,
+    )
+    db.flush()
+    return SupportResendMemberInviteResponse(
+        user_id=user.id,
+        company_id=company_id,
+        email=user.email,
+        dev_invite_url=dev_invite_url,
+    )
+
+
+def create_support_escalation_admin(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    target_team: SupportEscalateTarget,
+    entity_type: SupportEscalateEntityType,
+    entity_id: uuid.UUID,
+    summary: str,
+    reason: str,
+) -> SupportEscalationItem:
+    """Record a validated Support escalation handoff to Fraud Analyst or Platform Ops."""
+    clean_reason = _require_reason(reason)
+    clean_summary = summary.strip()
+    if len(clean_summary) < 3:
+        raise AppError(
+            "VALIDATION_FAILED",
+            detail="Escalation summary must be at least 3 characters.",
+            errors=[{"field": "summary", "message": "Summary is too short."}],
+        )
+
+    resolved_company_id: uuid.UUID | None = None
+    company_name: str | None = None
+    live_status: str = "QUEUED"
+    assigned_to_email: str | None = None
+
+    if entity_type == "fraud_report":
+        rep = db.execute(
+            select(FraudReport).where(FraudReport.id == entity_id)
+        ).scalar_one_or_none()
+        if rep is None:
+            raise AppError("NOT_FOUND")
+        if rep.qr_unit_id is not None:
+            unit = AdminRepository.get_unit_by_id(db, unit_id=rep.qr_unit_id)
+            if unit is not None:
+                resolved_company_id = unit.company_id
+        live_status = "RESOLVED" if rep.status == ReportStatus.RESOLVED else "QUEUED"
+    elif entity_type == "fraud_alert":
+        al = db.execute(
+            select(FraudAlert).where(FraudAlert.id == entity_id)
+        ).scalar_one_or_none()
+        if al is None:
+            raise AppError("NOT_FOUND")
+        resolved_company_id = al.company_id
+        if al.status == AlertStatus.RESOLVED:
+            live_status = "RESOLVED"
+        elif al.status == AlertStatus.INVESTIGATING:
+            live_status = "IN_REVIEW"
+        if al.assigned_to is not None:
+            assigned_to_email = db.execute(
+                select(User.email).where(User.id == al.assigned_to)
+            ).scalar_one_or_none()
+    elif entity_type == "company":
+        co = AdminRepository.get_company(db, company_id=entity_id)
+        if co is None:
+            raise AppError("NOT_FOUND")
+        resolved_company_id = co.id
+        company_name = co.name
+    elif entity_type == "qr_unit":
+        unit = AdminRepository.get_unit_by_id(db, unit_id=entity_id)
+        if unit is None:
+            raise AppError("NOT_FOUND")
+        resolved_company_id = unit.company_id
+
+    if resolved_company_id is not None and company_name is None:
+        co_row = AdminRepository.get_company(db, company_id=resolved_company_id)
+        if co_row is not None:
+            company_name = co_row.name
+
+    log = record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=resolved_company_id,
+        action="SUPPORT_ESCALATE",
+        entity_type=entity_type,
+        entity_id=entity_id,
+        new_value={"target_team": target_team, "summary": clean_summary},
+        reason=clean_reason,
+    )
+    db.flush()
+
+    actor_email = db.execute(
+        select(User.email).where(User.id == actor.user_id)
+    ).scalar_one_or_none()
+
+    return SupportEscalationItem(
+        id=log.id,
+        target_team=target_team,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        company_id=resolved_company_id,
+        company_name=company_name,
+        summary=clean_summary,
+        reason=clean_reason,
+        actor_email=actor_email,
+        live_status=live_status,  # type: ignore[arg-type]
+        assigned_to_email=assigned_to_email,
+        created_at=log.created_at,
+    )
+
+
+def list_support_escalations_admin(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    limit: int = 15,
+) -> list[SupportEscalationItem]:
+    """List recent Support escalation handoffs enriched with live target status."""
+    rows = AdminRepository.list_support_escalations(db, limit=limit)
+    report_ids: list[uuid.UUID] = []
+    alert_ids: list[uuid.UUID] = []
+    for log, _actor_email, _cname in rows:
+        if log.entity_id is None:
+            continue
+        if log.entity_type == "fraud_report":
+            report_ids.append(log.entity_id)
+        elif log.entity_type == "fraud_alert":
+            alert_ids.append(log.entity_id)
+
+    report_status_map: dict[uuid.UUID, ReportStatus] = {}
+    if report_ids:
+        for rid, st in db.execute(
+            select(FraudReport.id, FraudReport.status).where(FraudReport.id.in_(report_ids))
+        ).all():
+            report_status_map[rid] = st
+
+    alert_map: dict[uuid.UUID, tuple[AlertStatus, str | None]] = {}
+    if alert_ids:
+        for aid, st, a_email in db.execute(
+            select(FraudAlert.id, FraudAlert.status, User.email)
+            .outerjoin(User, User.id == FraudAlert.assigned_to)
+            .where(FraudAlert.id.in_(alert_ids))
+        ).all():
+            alert_map[aid] = (st, str(a_email) if a_email is not None else None)
+
+    out: list[SupportEscalationItem] = []
+    for log, actor_email, cname in rows:
+        if log.entity_id is None:
+            continue
+        payload = log.new_value if isinstance(log.new_value, dict) else {}
+        target_team = (
+            "PLATFORM_OPS"
+            if payload.get("target_team") == "PLATFORM_OPS"
+            else "FRAUD_ANALYST"
+        )
+        summary = str(payload.get("summary") or log.reason or log.entity_type)
+        etype: SupportEscalateEntityType = (
+            log.entity_type
+            if log.entity_type in ("fraud_report", "fraud_alert", "company", "qr_unit")
+            else "company"
+        )  # type: ignore[assignment]
+
+        live_status: str = "QUEUED"
+        assigned_to_email: str | None = None
+        if etype == "fraud_report" and log.entity_id in report_status_map:
+            live_status = (
+                "RESOLVED"
+                if report_status_map[log.entity_id] == ReportStatus.RESOLVED
+                else "QUEUED"
+            )
+        elif etype == "fraud_alert" and log.entity_id in alert_map:
+            al_st, assigned_to_email = alert_map[log.entity_id]
+            if al_st == AlertStatus.RESOLVED:
+                live_status = "RESOLVED"
+            elif al_st == AlertStatus.INVESTIGATING:
+                live_status = "IN_REVIEW"
+
+        out.append(
+            SupportEscalationItem(
+                id=log.id,
+                target_team=target_team,  # type: ignore[arg-type]
+                entity_type=etype,
+                entity_id=log.entity_id,
+                company_id=log.company_id,
+                company_name=cname,
+                summary=summary,
+                reason=log.reason,
+                actor_email=actor_email,
+                live_status=live_status,  # type: ignore[arg-type]
+                assigned_to_email=assigned_to_email,
+                created_at=log.created_at,
+            )
+        )
+    return out
+
+
+def get_ops_summary_admin(db: Session) -> OpsSummaryResponse:
+    """Fetch Platform Ops summary counts (categories, links, suspended orgs, missing items)."""
+    return OpsSummaryResponse.model_validate(AdminRepository.get_ops_summary(db))
+
+
+def get_ops_action_queue_admin(
+    db: Session,
+    actor: AuthenticatedActor,
+    *,
+    limit: int = 20,
+) -> OpsActionQueueResponse:
+    """Fetch actionable Platform Ops interventions: rejected links, suspended orgs, missing units, and escalations."""
+    rejected_rows = AdminRepository.list_rejected_partner_links(db, limit=limit)
+    suspended_rows = AdminRepository.list_suspended_companies_with_reason(db, limit=limit)
+    missing_rows = AdminRepository.list_unresolved_missing_items(db, limit=limit)
+    all_escalations = list_support_escalations_admin(db, actor, limit=limit * 2)
+    ops_escalations = [e for e in all_escalations if e.target_team == "PLATFORM_OPS"][:limit]
+
+    record_audit_log(
+        db,
+        actor_user_id=actor.user_id,
+        actor_type=ActorType.ADMIN,
+        company_id=None,
+        action="ADMIN_READ",
+        entity_type="ops_action_queue",
+    )
+    db.commit()
+
+    rejected_links = [
+        AdminCompanyPartnerLinkItem(
+            link_id=link.id,
+            brand_company_id=brand.id,
+            brand_name=brand.name,
+            partner_company_id=partner.id,
+            partner_name=partner.name,
+            partner_type=partner.type,
+            partner_city=partner.city,
+            partner_state=partner.state,
+            partner_country=partner.country,
+            partner_status=partner.status,
+            invited_by_company_id=link.invited_by_company_id,
+            invited_by_company_name=inviter.name if inviter is not None else None,
+            status=link.status,
+            approved_at=link.approved_at,
+            suspended_at=link.suspended_at,
+            suspension_reason=link.suspension_reason,
+            rejected_at=link.rejected_at,
+            rejection_reason=link.rejection_reason,
+            created_at=link.created_at,
+        )
+        for link, brand, partner, inviter in rejected_rows
+    ]
+
+    suspended_companies = [
+        OpsSuspendedCompanyItem(
+            id=co.id,
+            name=co.name,
+            type=co.type,
+            gstin=co.gstin,
+            city=co.city,
+            state=co.state,
+            country=co.country,
+            updated_at=co.updated_at,
+            suspension_reason=rsn,
+        )
+        for co, rsn in suspended_rows
+    ]
+
+    missing_items = [
+        OpsMissingShipmentItem(
+            shipment_id=sh.id,
+            qr_unit_id=si.qr_unit_id,
+            brand_company_id=sh.brand_company_id,
+            brand_name=bname,
+            sender_company_id=sh.sender_company_id,
+            sender_name=sname,
+            receiver_company_id=sh.receiver_company_id,
+            receiver_name=rname,
+            dispatched_at=sh.dispatched_at,
+        )
+        for si, sh, bname, sname, rname in missing_rows
+    ]
+
+    return OpsActionQueueResponse(
+        rejected_links=rejected_links,
+        suspended_companies=suspended_companies,
+        missing_items=missing_items,
+        ops_escalations=ops_escalations,
+    )
+
+
+def get_fraud_summary_admin(db: Session) -> FraudSummaryResponse:
+    """Fetch open alert breakdown by rule type, severity, and Fraud Analyst escalations."""
+    return FraudSummaryResponse.model_validate(AdminRepository.get_fraud_summary(db))

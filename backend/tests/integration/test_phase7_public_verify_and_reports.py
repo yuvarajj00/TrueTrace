@@ -419,11 +419,15 @@ def test_phase7_verify_ssr_beacon_classification_ratelimits_geoip_and_otp_report
             "/app/sw.js",
             "/report",
             "/privacy",
+            "/p/test-package",
             "/static/verify/verify.css",
             "/static/verify/verify-beacon.js",
             "/static/verify/report.js",
+            "/static/verify/zxing-qr.min.js",
             "/static/verify/pwa-scanner.js",
             "/static/verify/icon.svg",
+            "/static/verify/icon-192.png",
+            "/static/verify/icon-512.png",
             "/static/verify/fonts/dm-sans-latin-400-normal.woff2",
             "/static/verify/fonts/dm-sans-latin-700-normal.woff2",
             "/static/verify/fonts/dm-mono-latin-400-normal.woff2",
@@ -431,7 +435,15 @@ def test_phase7_verify_ssr_beacon_classification_ratelimits_geoip_and_otp_report
             ra = client.get(asset_path)
             assert ra.status_code == 200, asset_path
 
-        for html_path in [f"/v/{c_retailer}", "/app/", "/report", "/privacy"]:
+        for head_path in ["/app/", "/app/manifest.webmanifest", "/app/sw.js"]:
+            r_head = client.head(head_path)
+            assert r_head.status_code == 200, head_path
+
+        r_root = client.get("/", follow_redirects=False)
+        assert r_root.status_code == 307
+        assert r_root.headers["location"] == "/app/"
+
+        for html_path in [f"/v/{c_retailer}", "/app/", "/report", "/privacy", "/p/test-package"]:
             rh = client.get(html_path)
             assert 'style="' not in rh.text, html_path
             assert "<script>" not in rh.text, html_path

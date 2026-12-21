@@ -21,6 +21,7 @@ export function ManufacturerAlertsPage() {
 
   const [statusFilter, setStatusFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
+  const [highSeverityOnly, setHighSeverityOnly] = useState(false);
 
   const [scans, setScans] = useState<BrandScanEventItem[]>([]);
   const [scansCursor, setScansCursor] = useState<string | null>(null);
@@ -90,6 +91,7 @@ export function ManufacturerAlertsPage() {
 
   const openAlertsCount = alerts.filter((a) => a.status !== "RESOLVED").length;
   const highAlertsCount = alerts.filter((a) => a.severity === "HIGH").length;
+  const visibleAlerts = highSeverityOnly ? alerts.filter((a) => a.severity === "HIGH") : alerts;
 
   const alertColumns: TableColumn<BrandAlertItem>[] = [
     {
@@ -213,17 +215,41 @@ export function ManufacturerAlertsPage() {
       )}
 
       <div className="grid g-3" style={{ marginBottom: 20 }}>
-        <KPICard label="Open Brand Alerts (Loaded)" value={openAlertsCount} accent="gold" />
-        <KPICard label="High Severity Signals" value={highAlertsCount} accent="red" />
-        <KPICard label="Sanitized Scans Loaded" value={scans.length} accent="blue" />
+        <KPICard
+          label="Open Brand Alerts (Loaded)"
+          value={openAlertsCount}
+          accent="gold"
+          active={statusFilter === "DETECTED"}
+          hint={statusFilter === "DETECTED" ? "Clear filter ×" : "Filter detected →"}
+          onClick={() => setStatusFilter((prev) => (prev === "DETECTED" ? "" : "DETECTED"))}
+        />
+        <KPICard
+          label="High Severity Signals"
+          value={highAlertsCount}
+          accent="red"
+          active={highSeverityOnly}
+          hint={highSeverityOnly ? "Clear filter ×" : "Filter high →"}
+          onClick={() => setHighSeverityOnly((prev) => !prev)}
+        />
+        <KPICard
+          label="Sanitized Scans Loaded"
+          value={scans.length}
+          accent="blue"
+          onClick={() =>
+            document
+              .getElementById("brand-scan-activity")
+              ?.scrollIntoView?.({ behavior: "smooth", block: "start" })
+          }
+          hint="View scans ↓"
+        />
       </div>
 
-      <Card flush>
+      <Card flush className="mb-16">
         <div className="card-head">
           <h3>Fraud Alerts</h3>
         </div>
         <div className="card-body">
-          <div className="filters">
+          <div className="filter-bar" style={{ marginBottom: 0 }}>
             <div className="field">
               <label htmlFor="brand-alert-status">Status</label>
               <select
@@ -255,7 +281,7 @@ export function ManufacturerAlertsPage() {
         </div>
         <DataTable
           columns={alertColumns}
-          rows={alerts}
+          rows={visibleAlerts}
           rowKey={(r) => r.id}
           nextCursor={alertsCursor}
           onLoadMore={(c) => void loadAlerts(c)}
@@ -264,11 +290,11 @@ export function ManufacturerAlertsPage() {
       </Card>
 
       <Card flush>
-        <div className="card-head">
+        <div id="brand-scan-activity" className="card-head">
           <h3>Sanitized Public Scan Events</h3>
         </div>
         <div className="card-body">
-          <div className="filters">
+          <div className="filter-bar" style={{ marginBottom: 0 }}>
             <div className="field">
               <label htmlFor="brand-scan-unit">QR Unit UUID</label>
               <input

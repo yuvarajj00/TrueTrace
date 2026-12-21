@@ -15,6 +15,7 @@ export const ALERT_TYPE_LABELS: Record<AlertType, string> = {
   IMPOSSIBLE_TRAVEL: "Impossible Travel",
   SCANNED_MISSING_UNIT: "Scanned Missing Unit",
   SCANNED_PRE_RETAIL_UNIT: "Scanned Pre-Retail Unit",
+  UNEXPECTED_UNIT_IN_DELIVERY: "Unexpected Unit in Delivery",
 };
 
 export const DISPOSITION_LABELS: Record<AlertDisposition, string> = {
@@ -24,6 +25,7 @@ export const DISPOSITION_LABELS: Record<AlertDisposition, string> = {
 };
 
 export const SEVERITY_TONES: Record<AlertSeverity, BadgeTone> = {
+  CRITICAL: "bad",
   HIGH: "bad",
   MEDIUM: "warn",
   LOW: "info",

@@ -18,12 +18,9 @@ from productensure.models.catalog import Batch, Product, QrGenerationJob, QrUnit
 from productensure.models.enums import (
     ActorType,
     JobStatus,
-    PackageStatus,
-    PackageType,
     UnitAction,
     UnitStatus,
 )
-from productensure.models.supply_chain import Package
 from productensure.repositories.catalog_repo import CatalogRepository
 from productensure.schemas.catalog import (
     ConfirmPrintedResponse,
@@ -39,10 +36,7 @@ from productensure.services.pdf_labels import (
     render_qr_labels_pdf,
     resolve_label_layout,
 )
-from productensure.services.qr_crypto import (
-    generate_package_qr_token_and_url,
-    generate_qr_token_and_url,
-)
+from productensure.services.qr_crypto import generate_qr_token_and_url
 from productensure.services.storage import (
     StorageProvider,
     clamp_presigned_ttl,
@@ -303,55 +297,19 @@ def _auto_pack_minted_units(
     inner_boxes_per_master_carton: int | None,
 ) -> None:
     """Group newly minted batch units into INNER_BOX (and optional MASTER_CARTON) packages."""
-    from productensure.services.packaging import make_package_code
+    from productensure.services.packaging import auto_pack_units_into_boxes_and_cartons
 
-    inner_boxes: list[Package] = []
-    for i in range(0, len(unit_ids), units_per_inner_box):
-        chunk_uids = unit_ids[i : i + units_per_inner_box]
-        _, token_hash, kv, _ = generate_package_qr_token_and_url(settings)
-        box = Package(
-            id=uuid.uuid4(),
-            company_id=company_id,
-            package_type=PackageType.INNER_BOX,
-            parent_package_id=None,
-            product_id=product_id,
-            batch_id=batch_id,
-            public_token_hash=token_hash,
-            key_version=kv,
-            package_code=make_package_code(PackageType.INNER_BOX),
-            status=PackageStatus.PACKED,
-            current_holder_id=company_id,
-            unit_count=len(chunk_uids),
-        )
-        db.add(box)
-        db.flush()
-        units = db.scalars(select(QrUnit).where(QrUnit.id.in_(chunk_uids))).all()
-        for u in units:
-            u.package_id = box.id
-        inner_boxes.append(box)
-
-    if inner_boxes_per_master_carton and inner_boxes:
-        for i in range(0, len(inner_boxes), inner_boxes_per_master_carton):
-            box_slice = inner_boxes[i : i + inner_boxes_per_master_carton]
-            _, token_hash, kv, _ = generate_package_qr_token_and_url(settings)
-            carton = Package(
-                id=uuid.uuid4(),
-                company_id=company_id,
-                package_type=PackageType.MASTER_CARTON,
-                parent_package_id=None,
-                product_id=product_id,
-                batch_id=batch_id,
-                public_token_hash=token_hash,
-                key_version=kv,
-                package_code=make_package_code(PackageType.MASTER_CARTON),
-                status=PackageStatus.PACKED,
-                current_holder_id=company_id,
-                unit_count=sum(b.unit_count for b in box_slice),
-            )
-            db.add(carton)
-            db.flush()
-            for b in box_slice:
-                b.parent_package_id = carton.id
+    auto_pack_units_into_boxes_and_cartons(
+        db,
+        settings=settings,
+        brand_company_id=company_id,
+        holder_company_id=company_id,
+        product_id=product_id,
+        batch_id=batch_id,
+        unit_ids=unit_ids,
+        units_per_inner_box=units_per_inner_box,
+        inner_boxes_per_master_carton=inner_boxes_per_master_carton,
+    )
 
 
 def _persist_qr_chunk(

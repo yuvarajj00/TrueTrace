@@ -1,6 +1,22 @@
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { AppShell, Callout, type NavGroup } from "../../components/ui";
+import {
+  AlertsIcon,
+  BatchesIcon,
+  DispatchIcon,
+  InventoryIcon,
+  OverviewIcon,
+  PackagesIcon,
+  PartnersIcon,
+  PosIcon,
+  ProductsIcon,
+  SalesIcon,
+  SettingsIcon,
+  ShipmentsIcon,
+  Stock360Icon,
+  UnitsIcon,
+} from "../../components/ui/NavIcons";
 import { TIER_LABELS } from "../../lib/format";
 import { useAuth } from "../auth/AuthContext";
 
@@ -25,45 +41,45 @@ export function PortalLayout({
   const navItems: NavGroup["items"] = [];
   if (company.type === "MANUFACTURER") {
     navItems.push(
-      { to: "/manufacturer", label: "Overview" },
-      { to: "/manufacturer/stock-360", label: "Stock 360°" },
-      { to: "/manufacturer/alerts", label: "Fraud Alerts" },
-      { to: "/manufacturer/products", label: "Products" },
-      { to: "/manufacturer/batches", label: "Batches" },
-      { to: "/manufacturer/units", label: "Units" },
-      { to: "/manufacturer/packages", label: "Cartons & Packages" },
-      { to: "/manufacturer/shipments", label: "Shipments" },
-      { to: "/manufacturer/partners", label: "Partners & Invites" },
+      { to: "/manufacturer", label: "Overview", icon: <OverviewIcon /> },
+      { to: "/manufacturer/stock-360", label: "Stock 360°", icon: <Stock360Icon /> },
+      { to: "/manufacturer/alerts", label: "Fraud Alerts", icon: <AlertsIcon /> },
+      { to: "/manufacturer/products", label: "Products", icon: <ProductsIcon /> },
+      { to: "/manufacturer/batches", label: "Batches", icon: <BatchesIcon /> },
+      { to: "/manufacturer/units", label: "Units", icon: <UnitsIcon /> },
+      { to: "/manufacturer/packages", label: "Cartons & Packages", icon: <PackagesIcon /> },
+      { to: "/manufacturer/shipments", label: "Shipments", icon: <ShipmentsIcon /> },
+      { to: "/manufacturer/partners", label: "Partners & Invites", icon: <PartnersIcon /> },
     );
     if (company.sales_capabilities?.sell_to_consumers) {
       navItems.push(
-        { to: "/manufacturer/pos", label: "POS Scan-to-Sell" },
-        { to: "/manufacturer/sales", label: "Sales History" },
+        { to: "/manufacturer/pos", label: "POS Scan-to-Sell", icon: <PosIcon /> },
+        { to: "/manufacturer/sales", label: "Sales History", icon: <SalesIcon /> },
       );
     }
   } else if (company.type === "RETAILER") {
     navItems.push(
-      { to: "/retailer", label: "Shop Overview" },
-      { to: "/retailer/pos", label: "POS Scan-to-Sell" },
-      { to: "/retailer/sales", label: "Sales History" },
-      { to: "/retailer/shipments", label: "Incoming Shipments" },
-      { to: "/retailer/inventory", label: "Inventory (FEFO)" },
-      { to: "/retailer/units", label: "Held Units" },
+      { to: "/retailer", label: "Shop Overview", icon: <OverviewIcon /> },
+      { to: "/retailer/pos", label: "POS Scan-to-Sell", icon: <PosIcon /> },
+      { to: "/retailer/sales", label: "Sales History", icon: <SalesIcon /> },
+      { to: "/retailer/shipments", label: "Incoming Shipments", icon: <ShipmentsIcon /> },
+      { to: "/retailer/inventory", label: "Inventory (FEFO)", icon: <InventoryIcon /> },
+      { to: "/retailer/units", label: "Held Units", icon: <UnitsIcon /> },
     );
   } else {
     navItems.push(
-      { to: "/custody", label: "Custody Overview" },
-      { to: "/custody/dispatch", label: "Dispatch" },
-      { to: "/custody/shipments", label: "Shipments" },
-      { to: "/custody/inventory", label: "Inventory (FEFO)" },
-      { to: "/custody/units", label: "Held Units" },
-      { to: "/custody/packages", label: "Cartons & Packages" },
-      { to: "/custody/partners", label: "Downstream Partners" },
+      { to: "/custody", label: "Custody Overview", icon: <OverviewIcon /> },
+      { to: "/custody/dispatch", label: "Dispatch", icon: <DispatchIcon /> },
+      { to: "/custody/shipments", label: "Shipments", icon: <ShipmentsIcon /> },
+      { to: "/custody/inventory", label: "Inventory (FEFO)", icon: <InventoryIcon /> },
+      { to: "/custody/units", label: "Held Units", icon: <UnitsIcon /> },
+      { to: "/custody/packages", label: "Cartons & Packages", icon: <PackagesIcon /> },
+      { to: "/custody/partners", label: "Downstream Partners", icon: <PartnersIcon /> },
     );
     if (company.sales_capabilities?.sell_to_consumers) {
       navItems.push(
-        { to: "/custody/pos", label: "POS Scan-to-Sell" },
-        { to: "/custody/sales", label: "Sales History" },
+        { to: "/custody/pos", label: "POS Scan-to-Sell", icon: <PosIcon /> },
+        { to: "/custody/sales", label: "Sales History", icon: <SalesIcon /> },
       );
     }
   }
@@ -75,7 +91,7 @@ export function PortalLayout({
   if (company.role === "COMPANY_ADMIN") {
     navGroups.push({
       label: "Organization",
-      items: [{ to: "/settings/team", label: "Team Settings" }],
+      items: [{ to: "/settings/team", label: "Team Settings", icon: <SettingsIcon /> }],
     });
   }
 

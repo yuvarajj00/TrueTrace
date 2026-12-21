@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>ProductEnsure Verification</title>
   <meta name="robots" content="noindex, nofollow">
   <meta property="og:title" content="ProductEnsure Product Verification">
   <meta property="og:description" content="Verify registered product authenticity with ProductEnsure.">
   <meta property="og:type" content="website">
+  <link rel="icon" type="image/png" href="/static/verify/icon-192.png">
   <link rel="stylesheet" href="/static/verify/verify.css">
   {% block head_extra %}{% endblock %}
 </head>
@@ -21,7 +22,10 @@
           <div class="vf-sub">Public Verification</div>
         </div>
       </div>
-      <a href="/app/" class="vf-nav-link">Scanner</a>
+      <a href="/app/" class="vf-nav-link">
+        <span class="vf-status-dot" aria-hidden="true"></span>
+        Scanner
+      </a>
     </header>
 
     <main class="vf-main">
